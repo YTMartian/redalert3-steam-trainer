@@ -382,7 +382,6 @@ HRESULT APIENTRY hk_present(IDirect3DDevice9* device, const RECT* src, const REC
   game_api::air_hold_tick();
   game_api::camera_tick();
   game_api::time_control_tick();
-  game_api::lua_bridge_tick();
   ui::pump_pending_settings();
   game_api::misc_tick();
   game_api::invincible_tick();
@@ -397,7 +396,7 @@ HRESULT APIENTRY hk_present(IDirect3DDevice9* device, const RECT* src, const REC
   const DWORD now = GetTickCount();
   if (ms_pre >= 5.0 && (int32_t)(now - s_next_pre_log) >= 0) {
     s_next_pre_log = now + 1000;
-    game_api::log("perf: present-pre=%.1fms (drain+camera+time+lua+misc)", ms_pre);
+    game_api::log("perf: present-pre=%.1fms (drain+camera+time+misc)", ms_pre);
   }
   const HRESULT hr = g_orig_present(device, src, dst, hwnd, dirty);
   InterlockedExchange(&g_drew_this_frame, 0);

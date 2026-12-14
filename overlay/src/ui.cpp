@@ -1,12 +1,14 @@
 #include "ui.h"
 #include "input.h"
 #include "game_api.h"
+#include "highfps.h"
 #include "paint.h"
 #include "shell.h"
 #include "skin.h"
 #include "skin_gallery.h"
 #include "stats_minimal.h"
 #include "unit_icons.h"
+#include "mecha_installer.h"
 
 #include <Windows.h>
 #include <d3d9.h>
@@ -40,7 +42,6 @@ bool g_show_build_lock = false;
 bool g_show_protocol_lock = false;
 bool g_show_camera = false;
 bool g_show_time = false;
-bool g_show_lua = false;
 bool g_show_misc = false;
 bool g_stats_open = false;
 bool g_stats_pinned = false;
@@ -636,11 +637,31 @@ static void section_header(const char* caps, const char* cn) {
   ImGui::SetCursorScreenPos(ImVec2(p.x, y + ui_px(8.f)));
 }
 
+void open_mecha_resources(bool manage) {
+  wchar_t game[MAX_PATH] = {}, overlay[MAX_PATH] = {};
+  HMODULE self = nullptr;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                              GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(&open_mecha_resources), &self) ||
+      !GetModuleFileNameW(self, overlay, MAX_PATH) ||
+      !GetModuleFileNameW(nullptr, game, MAX_PATH) ||
+      !mecha_installer::launch(std::filesystem::path(overlay).parent_path(),
+                               std::filesystem::path(game).parent_path().parent_path(), false, manage)) {
+    MessageBoxW(g_hwnd, L"请重新运行新版 main.exe，然后在本面板重试。",
+                L"无法打开资源包安装程序", MB_OK | MB_ICONERROR);
+  }
+}
+
 void draw_settings_panel() {
   const skin::Skin& sk = skin::Active();
   ImGui::TextColored(skin::Vec4(sk.accent2), u8"界面设置");
   ImGui::TextDisabled(u8"界面和快捷键自动保存到和 DLL 同一目录的 overlay_ui.ini");
   ImGui::Separator();
+  ImGui::Spacing();
+
+  section_header("RESOURCES", u8"游戏资源包");
+  if (ImGui::Button(u8"管理特殊单位资源包")) open_mecha_resources(true);
+  ImGui::SetItemTooltip(u8"查看当前游戏的安装状态，安装或卸载特殊单位资源包。");
   ImGui::Spacing();
 
   section_header("THEME", u8"皮肤");
@@ -1416,11 +1437,11 @@ void draw_compact_player(const game_api::PlayerEconomy& p, int index) {
   ImGui::PushStyleColor(ImGuiCol_Text, name_col);
   text_ellipsis(label, name_w);
   ImGui::PopStyleColor();
-  ImGui::SameLine(0.f, 8.f);
+  if (avail >= sw + 8.f + 28.f + right_w) ImGui::SameLine(0.f, 8.f);
   ImGui::TextDisabled(u8"资金");
   ImGui::SameLine(0.f, 4.f);
   ImGui::TextColored(p.has_money ? money_col : muted, "%s", money_s);
-  ImGui::SameLine(0.f, 10.f);
+  if (avail >= right_w) ImGui::SameLine(0.f, 10.f);
   ImGui::TextDisabled(u8"电力");
   ImGui::SameLine(0.f, 4.f);
   ImGui::TextColored(power_col, "%s", power_s);
@@ -1526,7 +1547,7 @@ void draw_stats_compact(const game_api::MatchEconomy& st) {
 
 // ---------------- 极简模式：一个玩家一行 ----------------
 //
-// 排版（列宽、右对齐、窄窗口截断）在 stats_minimal.cpp 里：那里不碰游戏数据，
+// 排版（列宽、右对齐、窄窗口换行）在 stats_minimal.cpp 里：那里不碰游戏数据，
 // 离线预览能渲染同一份实现做像素核对。这里只做数据适配 + 悬停明细。
 void draw_stats_minimal(const game_api::MatchEconomy& st) {
   static std::vector<stats_minimal::Row> rows;
@@ -1585,31 +1606,6 @@ void draw_stats_minimal(const game_api::MatchEconomy& st) {
   const float px = ui_px(1.f);
   const float avail = ImGui::GetContentRegionAvail().x;
 
-  // 诊断：极简模式的兵种图标"有没有东西可画"取决于 roster 是否被扫描填上。
-  // 每 2 秒记一行，roster=N units=M 能直接区分"数据空"和"排版挤掉"；
-  // 后面再跟每条 roster 的 名字:数量:建筑位，一次就能看清是分类错了还是根本没数据。
-  {
-    static float s_t = 0.f;
-    s_t += ImGui::GetIO().DeltaTime;
-    if (s_t >= 2.f) {
-      s_t = 0.f;
-      char buf[1024];
-      int o = std::snprintf(buf, sizeof(buf), "minimal: avail=%.0f win=%.0f players=%d |", avail,
-                            ImGui::GetWindowSize().x, st.player_count);
-      for (int i = 0; i < st.player_count; ++i) {
-        o += std::snprintf(buf + o, sizeof(buf) - (size_t)o, " [%d roster=%d units=%d tot=%d]", i,
-                           st.players[i].roster_count, rows[i].unit_count,
-                           st.players[i].unit_total);
-        if (i >= 2) continue;
-        for (int k = 0; k < st.players[i].roster_count && o < (int)sizeof(buf) - 40; ++k) {
-          const auto& rt = st.players[i].roster[k];
-          o += std::snprintf(buf + o, sizeof(buf) - (size_t)o, " %s:%d:b%d",
-                             rt.name[0] ? rt.name : rt.key, rt.count, rt.is_building ? 1 : 0);
-        }
-      }
-      game_api::log("%s", buf);
-    }
-  }
   stats_minimal::Cols cols;
   stats_minimal::Measure(&cols, rows.data(), (int)rows.size(), avail, px);
   stats_minimal::DrawHeader(cols, px);
@@ -1653,39 +1649,38 @@ void draw_stats_minimal(const game_api::MatchEconomy& st) {
 
 void draw_stats_panel() {
   static game_api::MatchEconomy st{};
-  // Wall-clock gate — ImGui::GetTime() advances by the hitch duration, so after a
-  // slow collect the next frame was immediately due again (death spiral ~1.5s/frame).
-  // On open: poll immediately once to enqueue the full player-list scan. While
-  // seeding, protocol rebuild is skipped (~40ms hitch gone); 1s refresh is enough
-  // to show counts as Present classifies. Steady state stays at 2s.
+  // Heavy economy/seat data stays on its own timer. A finished roster pass can publish between polls.
   static DWORD last_poll_tick = 0;
   static DWORD last_res_tick = 0;
-  static bool was_seeding = false;
+  static unsigned epoch = 0, revision = 0;
   const DWORD now_tick = GetTickCount();
-  const bool seeding = game_api::roster_seed_pending();
-  if (seeding && !was_seeding) last_poll_tick = 0;
-  was_seeding = seeding;
-  // Full collect (roster / protocols / seats): slow. Money / power: ~10Hz.
-  const int poll_ms = seeding ? 1000 : 2000;
-  if (last_poll_tick == 0 || (int32_t)(now_tick - last_poll_tick) >= poll_ms) {
+  if (epoch != game_api::roster_epoch()) {
+    epoch = game_api::roster_epoch();
+    last_poll_tick = 0;
+  }
+  if (last_poll_tick == 0 || now_tick - last_poll_tick >= 2000) {
     LARGE_INTEGER freq{}, t0{};
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&t0);
     game_api::collect_match_economy(&st);
+    revision = game_api::roster_revision();
     LARGE_INTEGER t1{};
     QueryPerformanceCounter(&t1);
     const double ms = (freq.QuadPart > 0)
                           ? (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart
                           : 0.0;
     if (ms >= 20.0) {
-      game_api::log("perf: collect_match_economy=%.1fms players=%d seed=%d", ms, st.player_count,
-                    seeding ? 1 : 0);
+      game_api::log("perf: collect_match_economy=%.1fms players=%d", ms, st.player_count);
     }
     last_poll_tick = now_tick;
     last_res_tick = now_tick;
   } else if (st.valid && (last_res_tick == 0 || (int32_t)(now_tick - last_res_tick) >= 100)) {
     game_api::refresh_match_resources(&st);
     last_res_tick = now_tick;
+  }
+  if (st.valid && revision != game_api::roster_revision()) {
+    game_api::refresh_field_roster(&st);
+    revision = game_api::roster_revision();
   }
   sample_trends(st);
 
@@ -2798,7 +2793,7 @@ static void summon_add(const char* id) {
 }
 
 static bool draw_summon_icon(const char* tip, const char* icon_id, const char* icon_name,
-                             bool removable) {
+                             bool removable, bool available = true) {
   const float kIcon = ui_px(40.f);
   const float inset = ui_px(2.f);
   const ImVec2 p0 = ImGui::GetCursorScreenPos();
@@ -2820,7 +2815,8 @@ static bool draw_summon_icon(const char* tip, const char* icon_id, const char* i
   if (icon_id && icon_id[0]) tex = unit_icons::get(icon_id, icon_name, false);
   if (tex) {
     draw->AddImage((ImTextureID)tex, ImVec2(p0.x + inset, p0.y + inset),
-                   ImVec2(p0.x + kIcon - inset, p0.y + kIcon - inset));
+                   ImVec2(p0.x + kIcon - inset, p0.y + kIcon - inset), ImVec2(0, 0), ImVec2(1, 1),
+                   available ? IM_COL32_WHITE : IM_COL32(165, 165, 165, 255));
   } else {
     // 战役 / 特殊单位没有打包图标：用名字占位，否则只剩一个空方块认不出。
     char label[24] = {};
@@ -2842,13 +2838,19 @@ static bool draw_summon_icon(const char* tip, const char* icon_id, const char* i
     }
     label[taken] = 0;
     const ImVec2 ts = ImGui::CalcTextSize(label);
+    draw->PushClipRect(p0, ImVec2(p0.x + kIcon, p0.y + kIcon), true);
     draw->AddText(ImVec2(p0.x + (kIcon - ts.x) * 0.5f, p0.y + (kIcon - ts.y) * 0.5f),
                   hovered ? SK().money : skin::Fade(SK().text, 0.88f), label);
+    draw->PopClipRect();
   }
   if (hovered && tip && tip[0]) {
     TipBegin();
     ImGui::TextUnformatted(tip);
     if (icon_id && icon_id[0] && tip != icon_id) ImGui::TextDisabled("%s", icon_id);
+    if (!available && icon_id && std::strcmp(icon_id, "JapanMechaKing") == 0) {
+      ImGui::TextUnformatted(u8"当前战局尚未加载此单位。");
+      ImGui::TextUnformatted(u8"跨地图召唤需要安装特殊单位资源包并重启游戏。");
+    }
     if (removable) ImGui::TextDisabled(u8"点击拿掉");
     TipEnd();
   }
@@ -2872,16 +2874,15 @@ static const SummonExtra kSummonExtra[] = {
     {"JapanMechaKing", u8"将军刽子手"},
     {"JapanEmperorMecha", u8"天皇芳朗（红鬼王）"},
     {"JapanEmperorMecha02", u8"天皇机甲·改"},
-    {"JapanSentinelVehicle", u8"钢铁浪人"},
-    {"JapanGigaFortress_Land", u8"超级要塞（陆）"},
-    {"JapanFortressShip", u8"超级要塞（海）"},
     {"JapanCommandoTech1_Complete", u8"欧米茄百合子（完整）"},
     {"JapanAntiVehicleVehicleTech3_Movie", u8"鬼王（过场）"},
     {"JapanRadarShip", u8"帝国雷达舰"},
     {"JapanBalloonBombBalloon", u8"气球炸弹"},
     // 苏联 / 盟军的非建造对象
     {"SovietAntiVehicleVehicleTech2", u8"磁暴坦克"},
-};static bool summon_is_extra(const char* id) {
+};
+
+static bool summon_is_extra(const char* id) {
   if (!id) return false;
   for (const auto& e : kSummonExtra) {
     if (std::strcmp(id, e.id) == 0) return true;
@@ -3130,72 +3131,29 @@ static void draw_summon_unit_icons() {
   }
   ImGui::SeparatorText(u8"特殊单位");
   {
-    const float kIcon = ui_px(40.f);
-    const float kGap = ui_px(4.f);
-    const float avail =
-        ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ScrollbarSize - kGap;
-    const bool list_ready = game_api::object_type_list_ready();
-    float used = 0.f;
-    bool started = false;
-    int absent = 0;
-    for (int i = 0; i < (int)(sizeof(kSummonExtra) / sizeof(kSummonExtra[0])); ++i) {
-      const auto& extra = kSummonExtra[i];
-      const bool has = !list_ready || game_api::object_type_exists(extra.id);
-      if (started && used + kIcon + kGap > avail) {
-        used = 0.f;
-        started = false;
+    const bool ready = game_api::object_type_list_ready();
+    const float min_width = ui_px(40.f) + ImGui::CalcTextSize(u8"将军刽子手").x + ui_px(32.f);
+    const int columns = (std::max)(1, (int)(ImGui::GetContentRegionAvail().x / min_width));
+    if (ImGui::BeginTable("##special_units", columns, ImGuiTableFlags_SizingStretchSame)) {
+      for (const auto& extra : kSummonExtra) {
+        ImGui::TableNextColumn();
+        ImGui::PushID(extra.id);
+        const bool available = ready && game_api::object_type_exists(extra.id);
+        const bool clicked = draw_summon_icon(extra.name, extra.id, extra.name, false, available);
+        ImGui::SameLine();
+        ImGui::BeginGroup();
+        ImGui::TextWrapped("%s", extra.name);
+        if (!available) ImGui::TextDisabled("%s", ready ? u8"地图未加载" : u8"等待战局");
+        ImGui::EndGroup();
+        if (available && (clicked || ImGui::IsItemClicked())) summon_add(extra.id);
+        ImGui::PopID();
       }
-      if (started) ImGui::SameLine(0.f, kGap);
-      ImGui::PushID(i + 50000);
-      if (has) {
-        if (draw_summon_icon(extra.name, extra.id, extra.name, false)) summon_add(extra.id);
-      } else {
-        ++absent;
-        // 本版本模板库里没有这个对象：画成暗块，点不动，只留提示。
-        const ImVec2 p0 = ImGui::GetCursorScreenPos();
-        ImGui::InvisibleButton("##ico_missing", ImVec2(kIcon, kIcon));
-        ImDrawList* draw = ImGui::GetWindowDrawList();
-        {
-          // 本版本没有的对象：不投影、不描亮，只留一个压暗的空位。
-          PlateSpec ps;
-          ps.top = skin::Fade(PanelBg(), 0.62f);
-          ps.bot = ps.top;
-          ps.edge = skin::Fade(EdgeIdle(), 0.55f);
-          ps.th = 1.f;
-          DrawPlate(draw, p0, ImVec2(p0.x + kIcon, p0.y + kIcon),
-                    ui_px(SK().cardRadius * 0.30f), ps);
-        }
-        char label[24] = {};
-        size_t taken = 0;
-        for (size_t k = 0; extra.name[k] && taken < sizeof(label) - 1;) {
-          const unsigned char c = (unsigned char)extra.name[k];
-          const size_t step =
-              (c >> 5) == 6 ? 2 : ((c >> 4) == 14 ? 3 : ((c >> 3) == 30 ? 4 : 1));
-          if (taken + step > sizeof(label) - 1) break;
-          std::memcpy(label + taken, extra.name + k, step);
-          taken += step;
-          k += step;
-        }
-        label[taken] = 0;
-        const ImVec2 ts = ImGui::CalcTextSize(label);
-        draw->AddText(ImVec2(p0.x + (kIcon - ts.x) * 0.5f, p0.y + (kIcon - ts.y) * 0.5f),
-                      skin::Fade(SK().text3, 0.90f), label);
-        if (ImGui::IsItemHovered()) {
-          TipBegin();
-          ImGui::TextUnformatted(extra.name);
-          ImGui::TextDisabled("%s", extra.id);
-          ImGui::TextDisabled(u8"本版本的对象模板库里没有这个对象");
-          TipEnd();
-        }
-      }
-      ImGui::PopID();
-      used += kIcon + kGap;
-      started = true;
+      ImGui::EndTable();
     }
-    if (absent > 0) {
-      ImGui::TextDisabled(u8"其中 %d 个在本版本不存在（暗格）。用下面的搜索可以查当前版本实际有的对象。",
-                          absent);
+    if (ImGui::SmallButton(u8"安装特殊单位资源包")) {
+      open_mecha_resources(false);
     }
+    ImGui::SetItemTooltip(u8"为当前游戏安装公共资源包，下次启动游戏时生效。");
     if (ImGui::SmallButton(u8"把可用性写进日志##summon_diag")) {
       game_api::log("special units: factory list = %d names",
                     (int)game_api::object_type_names().size());
@@ -4643,167 +4601,6 @@ void draw_camera_panel() {
   }
 }
 
-// 原「动画 / Lua」分组已并入本面板页，这里提供同一批快捷键的绑定入口。
-static void draw_lua_hotkey_section() {
-  ImGui::Spacing();
-  ImGui::Separator();
-  ImGui::Spacing();
-  if (!ImGui::CollapsingHeader(u8"快捷键##lua_hotkeys")) return;
-  ImGui::TextDisabled(u8"点右侧齿轮可改键。");
-  end_chip_flow();
-  end_pair_flow();
-  int n = 0;
-  const char* const* keys = game_api::lua_feature_keys(&n);
-  for (int i = 0; i < n; ++i) draw_feature_row(game_api::find_feature(keys[i]));
-}
-
-void draw_lua_panel() {
-  const bool ready = game_api::lua_bridge_ready();  const int hooks = game_api::lua_bridge_hook_state();
-
-  ImGui::TextColored(CV(HeadingCol()), u8"动画 / Lua");
-  ImGui::SameLine();
-  if (ready) {
-    ImGui::TextDisabled(u8"lua_State = 0x%X（Lua API 命中 %d 次）", game_api::lua_bridge_state(),
-                        game_api::lua_bridge_api_hits());
-  } else if (hooks == 1) {
-    ImGui::TextDisabled(u8"挂钩已就绪，等待游戏脚本第一次调用 Lua API…");
-  } else {
-    ImGui::TextDisabled(u8"未就绪（仅零售版 1.12、且进入对局后可用）");
-  }
-
-  if (!ready) {
-    ImGui::Spacing();
-    ImGui::TextWrapped(u8"这块对应 CameraBridge 的「动画跟踪 + Lua 桥」。原理是挂钩游戏内置的 "
-                       u8"Lua 5.0 C API（lua_getglobal / lua_setglobal / lua_type 等），"
-                       u8"从第一个参数拿到 lua_State*，之后就能读写脚本的全局变量。");
-    ImGui::Spacing();
-    ImGui::TextWrapped(u8"请先进入遭遇战对局（脚本开始运行）再回来。如果一直读不到，"
-                       u8"请把 ra3_overlay.log 里以 lua: 开头的行发给我。");
-    ImGui::TextDisabled(u8"hook 状态：%d（-1 = 尚未安装，1 = 已安装）", hooks);
-    draw_lua_hotkey_section();
-    return;
-  }
-
-  game_api::LuaAnimInfo anim{};
-  game_api::lua_anim_read(&anim);
-
-  ImGui::Spacing();
-  ImGui::Separator();
-  ImGui::Spacing();
-  ImGui::TextDisabled(u8"动画跟踪（原版动画窗口读的就是这几个全局变量，缓存由游戏线程 4Hz 刷新）");
-
-  struct Row {
-    const char* name;
-    const game_api::LuaGlobal* v;
-  };
-  const Row rows[] = {
-      {"AnimationLuaGetCurrentGameObjectAddress", &anim.game_object_address},
-      {"AnimationLuaGetCurrentGameObjectId", &anim.game_object_id},
-      {"willSwitchAnimation", &anim.will_switch_animation},
-      {"willSwitchPause", &anim.will_switch_pause},
-      {"gameTime", &anim.game_time},
-      {"relativeTime", &anim.relative_time},
-  };
-
-  if (ImGui::BeginTable("##lua_anim", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
-    ImGui::TableSetupColumn(u8"Lua 全局变量", ImGuiTableColumnFlags_WidthFixed, ui_px(330.f));
-    ImGui::TableSetupColumn(u8"类型", ImGuiTableColumnFlags_WidthFixed, ui_px(110.f));
-    ImGui::TableSetupColumn(u8"值", ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableHeadersRow();
-    for (const Row& r : rows) {
-      ImGui::TableNextRow();
-      ImGui::TableNextColumn();
-      ImGui::TextUnformatted(r.name);
-      ImGui::TableNextColumn();
-      ImGui::TextDisabled("%s", game_api::lua_type_name(r.v->type));
-      ImGui::TableNextColumn();
-      ImGui::TextUnformatted(r.v->text[0] ? r.v->text : "-");
-    }
-    ImGui::EndTable();
-  }
-
-  ImGui::Spacing();
-  if (ImGui::Button(u8"重新读取动画变量（写日志）")) {
-    std::string msg;
-    game_api::lua_bridge_engine_cmd("lua_probe", nullptr, &msg);
-    g_last_msg = msg;
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(u8"输出 Lua 状态指针")) {
-    std::string msg;
-    game_api::lua_bridge_engine_cmd("lua_dump_state", nullptr, &msg);
-    g_last_msg = msg;
-  }
-
-  ImGui::Spacing();
-  ImGui::Separator();
-  ImGui::Spacing();
-  ImGui::TextColored(CV(HeadingCol()), u8"读写任意 Lua 全局变量");
-  ImGui::TextDisabled(u8"对应原版 RA3LuaBridge 暴露的 getglobal / setglobal。");
-
-  static char s_name[128] = "willSwitchAnimation";
-  static char s_value[256] = "1";
-  static std::string s_result;
-
-  ImGui::Spacing();
-  ImGui::SetNextItemWidth(ui_px(320.f));
-  ImGui::InputText(u8"变量名##lua_name", s_name, sizeof(s_name));
-  ImGui::SetNextItemWidth(ui_px(320.f));
-  ImGui::InputText(u8"值##lua_value", s_value, sizeof(s_value));
-
-  ImGui::Spacing();
-  if (ImGui::Button(u8"读取")) {
-    if (game_api::lua_request_read(s_name)) {
-      s_result = u8"已请求读取：游戏线程执行后在这里显示结果（同时写日志）";
-    } else {
-      s_result = u8"请求失败（队列满 / 名字过长）";
-    }
-  }
-  // 异步读取结果：游戏线程执行完后在这里取回（每帧 poll，只取一次）。
-  {
-    game_api::LuaGlobal v{};
-    char got_name[128] = {};
-    if (game_api::lua_read_take(&v, got_name, sizeof(got_name))) {
-      char buf[360];
-      std::snprintf(buf, sizeof(buf), u8"%s → 类型 %s，值 %s", got_name,
-                    game_api::lua_type_name(v.type), v.text[0] ? v.text : "<空>");
-      s_result = buf;
-    }
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(u8"写字符串")) {
-    s_result = game_api::lua_global_write_string(s_name, s_value)
-                   ? u8"已提交字符串（游戏线程下一帧执行，见日志）"
-                   : u8"提交失败（队列满 / 名字过长）";
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(u8"写数字")) {
-    const double n = std::atof(s_value);
-    s_result = game_api::lua_global_write_number(s_name, n)
-                   ? u8"已提交数字（游戏线程下一帧执行，见日志）"
-                   : u8"提交失败（队列满 / 名字过长）";
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(u8"置为 nil")) {
-    s_result = game_api::lua_global_write_nil(s_name)
-                   ? u8"已提交 nil（游戏线程下一帧执行，见日志）"
-                   : u8"提交失败（队列满 / 名字过长）";
-  }
-
-  if (!s_result.empty()) ImGui::TextWrapped("%s", s_result.c_str());
-
-  ImGui::Spacing();
-  ImGui::TextDisabled(u8"读写都在游戏线程执行（渲染线程只读快照/排队），待执行的写入：%d",
-                      game_api::lua_pending_writes());
-
-  ImGui::Spacing();
-  ImGui::TextWrapped(u8"注意：这个定制版 Lua 的类型表里没有独立的 boolean 标签"
-                     u8"（只有 userdata / nil / number / string / table / function）。"
-                     u8"如果脚本里的开关量实际是布尔值，写数字不一定会被当成真/假，"
-                     u8"请先「读取」看它原本的类型，再决定写什么。");
-  draw_lua_hotkey_section();
-}
-
 static void draw_misc_panel() {
   game_api::MiscState st{};
   game_api::misc_read(&st);
@@ -4811,9 +4608,48 @@ static void draw_misc_panel() {
   const bool any_ok = st.flags_ok || st.shadow_size_ok || st.shadow_dist_ok || st.light.ok;
 
   ImGui::TextColored(CV(HeadingCol()), u8"杂项操作");
+  ImGui::Spacing();
+  if (ImGui::Button(game_api::time_control_frozen() ? u8"恢复游戏时间###freeze_time" : u8"冻结游戏时间###freeze_time")) {
+    std::string msg;
+    game_api::trigger_hotkey("time_toggle", &msg);
+    game_api::set_status(msg.c_str());
+  }
+  ImGui::SameLine();
+  const char* freeze_key = game_api::hotkey_hint("time_toggle");
+  ImGui::TextDisabled(u8"%s  仅限单人对局，冻结时仍可移动镜头", freeze_key ? freeze_key : "");
+
+  ImGui::Separator();
+  ImGui::TextColored(CV(HeadingCol()), u8"高帧率");
+  if (!highfps::available()) {
+    ImGui::TextDisabled(u8"需要 Steam 原版 1.12 或起义时刻 1.0，且时间挂点就绪");
+  } else {
+    const int fps = highfps::current();
+    ImGui::SameLine();
+    ImGui::TextDisabled(u8"当前约 %.0f FPS", ImGui::GetIO().Framerate);
+    ImGui::BeginDisabled(highfps::pending != 0);
+    for (int rate : {30, 60, 120}) {
+      if (rate != 30) ImGui::SameLine();
+      if (ImGui::RadioButton(rate == 30 ? u8"原版 30 FPS" : rate == 60 ? "60 FPS" : "120 FPS", fps == rate))
+        highfps::request(rate, highfps::zoom());
+    }
+    ImGui::EndDisabled();
+    ImGui::TextDisabled(u8"仅本次运行有效。限单机，请勿与其他帧率补丁叠加。");
+  }
+
+  ImGui::Separator();
+  bool unlimited_zoom = highfps::zoom();
+  ImGui::BeginDisabled(!highfps::available() || highfps::pending != 0);
+  if (ImGui::Checkbox(u8"无限缩放", &unlimited_zoom))
+    highfps::request(highfps::current(), unlimited_zoom);
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  ImGui::TextDisabled(u8"滚轮拉近或拉远，独立于帧率");
+
+  ImGui::Separator();
+  ImGui::TextColored(CV(HeadingCol()), u8"渲染设置");
   ImGui::SameLine();
   if (!any_ok) {
-    ImGui::TextDisabled(u8"未读到（仅零售版 1.12、且进入对局后可用）");
+    ImGui::TextDisabled(u8"未读到渲染设置，请进入对局后重试");
   } else if (!st.flags_ok || !st.light.ok) {
     ImGui::TextDisabled(u8"部分可用");
   } else {
@@ -4893,13 +4729,13 @@ static void draw_misc_panel() {
     }
     ImGui::SetNextItemWidth(ui_px(220.f));
     if (ImGui::Combo(u8"阴影贴图大小##misc_size", &cur, items, 4)) {
-      g_misc_shadow_size = kSizes[cur];
-      g_misc_shadow_take = true;
-      mark_settings_dirty();
       std::string msg;
-      game_api::misc_set_shadow_size(kSizes[cur], &msg);
-      if (msg.empty()) g_last_msg = u8"阴影贴图大小已保存";
-      else g_last_msg = msg + u8"（已保存，下一局自动下发）";
+      if (game_api::misc_set_shadow_size(kSizes[cur], &msg)) {
+        g_misc_shadow_size = kSizes[cur];
+        g_misc_shadow_take = true;
+        mark_settings_dirty();
+      }
+      g_last_msg = msg;
     }
     ImGui::SameLine();
     ImGui::TextDisabled(u8"（1024/2048/4096/8192，重新开始一局后生效，设置会保存）");
@@ -4907,36 +4743,27 @@ static void draw_misc_panel() {
 
   ImGui::SetNextItemWidth(ui_px(320.f));
   ImGui::SliderFloat(u8"最大阴影距离##misc_dist", &s_dist, 0.f, 20000.f, u8"%.0f");
-  // 松手后再写入，避免拖动时每帧改全局、退局拆设备时卡死。
-  if (ImGui::IsItemDeactivatedAfterEdit()) {
-    g_misc_shadow_dist = s_dist;
-    g_misc_shadow_take = true;
-    mark_settings_dirty();
+  auto apply_distance = [&] {
     std::string msg;
-    game_api::misc_set_shadow_distance(s_dist, &msg);
-    if (!msg.empty()) g_last_msg = msg;
-  }
+    if (game_api::misc_set_shadow_distance(s_dist, &msg)) {
+      g_misc_shadow_dist = s_dist;
+      g_misc_shadow_take = true;
+      mark_settings_dirty();
+    }
+    g_last_msg = msg;
+  };
+  if (ImGui::IsItemDeactivatedAfterEdit()) apply_distance();
   ImGui::SameLine();
   if (ImGui::SmallButton(u8"默认##misc_dist_def")) {
     s_dist = 1000.f;
-    g_misc_shadow_dist = s_dist;
-    g_misc_shadow_take = true;
-    mark_settings_dirty();
-    std::string msg;
-    game_api::misc_set_shadow_distance(s_dist, &msg);
-    if (!msg.empty()) g_last_msg = msg;
+    apply_distance();
   }
   ImGui::SameLine();
-  if (ImGui::SmallButton(u8"应用##misc_dist_apply")) {
-    g_misc_shadow_dist = s_dist;
-    g_misc_shadow_take = true;
-    mark_settings_dirty();
-    std::string msg;
-    game_api::misc_set_shadow_distance(s_dist, &msg);
-    if (!msg.empty()) g_last_msg = msg;
-  }
-  if (!st.shadow_size_ok && !st.shadow_dist_ok) {
-    ImGui::TextDisabled(u8"没读到阴影全局 [0xCEEDB4]/[0xCEEDB8]，先进入对局再回来。");
+  if (ImGui::SmallButton(u8"应用##misc_dist_apply")) apply_distance();
+  if (st.shadow_size_ok && st.shadow_dist_ok) {
+    ImGui::TextDisabled(u8"游戏配置：阴影贴图 %d，最大距离 %.0f", st.shadow_size, st.shadow_dist);
+  } else {
+    ImGui::TextDisabled(u8"正在等待游戏初始化阴影配置。");
   }
 
   ImGui::Spacing();
@@ -4992,10 +4819,7 @@ static void draw_misc_panel() {
   ImGui::Spacing();
   ImGui::Separator();
   ImGui::Spacing();
-  ImGui::TextDisabled(u8"说明：血条 / 剪影是渲染对象 [0xCE08F0] 的 +0x139 / +0x138 两个字节；"
-                      u8"光照结构在 [[0xCE0D78]+0x24]；阴影贴图大小与最大阴影距离在 "
-                      u8"[0xCEEDB4] / [0xCEEDB8]。写入前都会校验指针与当前值。"
-                      u8"可在主菜单设置阴影贴图大小，进图时自动应用。");
+  ImGui::TextDisabled(u8"阴影贴图大小可在主菜单设置，进入地图时自动应用。");
 }
 
 static void draw_unit_inspector() {
@@ -5058,8 +4882,12 @@ static void draw_unit_inspector() {
       ImGui::TextDisabled(u8"种类名文件: %s", path);
     }
   } else {
-    ImGui::Columns(2, "##inspcols", false);
-    ImGui::SetColumnWidth(0, 400.f);
+    const float available = ImGui::GetContentRegionAvail().x;
+    const bool two_columns = available >= ImGui::GetFontSize() * 30.f;
+    if (two_columns) {
+      ImGui::Columns(2, "##inspcols", false);
+      ImGui::SetColumnWidth(0, (std::min)(ui_px(400.f), available * 0.52f));
+    }
 
     ImGui::Text(u8"实体  0x%08X", info.ent);
 
@@ -5106,7 +4934,8 @@ static void draw_unit_inspector() {
       ImGui::TextDisabled(u8"归属  （无效）");
     }
 
-    ImGui::NextColumn();
+    if (two_columns) ImGui::NextColumn();
+    else ImGui::Separator();
 
     if (info.has_hp) {
       const bool over = info.hp_max > 0.f && info.hp_cur > info.hp_max * 1.01f;
@@ -5119,7 +4948,24 @@ static void draw_unit_inspector() {
         float frac = info.hp_cur / info.hp_max;
         if (frac < 0.f) frac = 0.f;
         if (frac > 1.f) frac = 1.f;
-        ImGui::ProgressBar(frac, ImVec2(-1, 14), nullptr);
+        const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+        const float room = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("100%").x - gap;
+        ImGui::Text("%.0f%%", frac * 100.f);
+        if (room >= ui_px(16.f)) {
+          ImGui::SameLine(0.f, gap);
+          const ImVec2 pos = ImGui::GetCursorScreenPos();
+          const float width = (std::min)(room, ui_px(100.f));
+          const float height = ui_px(4.f);
+          const float top = pos.y + (ImGui::GetTextLineHeight() - height) * 0.5f;
+          ImDrawList* draw = ImGui::GetWindowDrawList();
+          draw->AddRectFilled(ImVec2(pos.x, top), ImVec2(pos.x + width, top + height),
+                              ImGui::GetColorU32(ImGuiCol_FrameBg), height * 0.5f);
+          if (frac > 0.f) {
+            draw->AddRectFilled(ImVec2(pos.x, top), ImVec2(pos.x + width * frac, top + height),
+                                ImGui::GetColorU32(ImGuiCol_PlotHistogram), height * 0.5f);
+          }
+          ImGui::Dummy(ImVec2(width, ImGui::GetTextLineHeight()));
+        }
       }
     } else {
       ImGui::TextDisabled(u8"血量  （无组件）");
@@ -5147,7 +4993,7 @@ static void draw_unit_inspector() {
     }
     ImGui::TextDisabled(u8"单发伤害数值在武器资源内，尚未从内存解析");
 
-    ImGui::Columns(1);
+    if (two_columns) ImGui::Columns(1);
 
     if (const char* path = game_api::unit_names_store_path()) {
       ImGui::TextDisabled(u8"种类名文件: %s", path);
@@ -5525,7 +5371,7 @@ void draw() {
     ImGui::BeginChild("##side", ImVec2(side_w, -inspect_reserve), true);
     for (int i = 0; i < group_count; ++i) {
       const bool sel = (!g_show_settings && !g_show_build_lock && !g_show_protocol_lock &&
-                        !g_show_camera && !g_show_time && !g_show_lua && !g_show_misc &&
+                        !g_show_camera && !g_show_time && !g_show_misc &&
                         g_group == i);
       ImGui::PushID(i);
       if (draw_nav_item(groups[i].name, groups[i].name, sel)) {
@@ -5535,7 +5381,6 @@ void draw() {
         g_show_protocol_lock = false;
         g_show_camera = false;
         g_show_time = false;
-        g_show_lua = false;
         g_show_misc = false;
       }
       ImGui::PopID();
@@ -5554,7 +5399,6 @@ void draw() {
       g_show_protocol_lock = false;
       g_show_camera = false;
       g_show_time = false;
-      g_show_lua = false;
       g_show_misc = false;
     }
     if (draw_nav_item("lock", u8"建造限制", g_show_build_lock)) {
@@ -5563,7 +5407,6 @@ void draw() {
       g_show_protocol_lock = false;
       g_show_camera = false;
       g_show_time = false;
-      g_show_lua = false;
       g_show_misc = false;
     }
     if (draw_nav_item("proto", u8"协议限制", g_show_protocol_lock)) {
@@ -5572,7 +5415,6 @@ void draw() {
       g_show_build_lock = false;
       g_show_camera = false;
       g_show_time = false;
-      g_show_lua = false;
       g_show_misc = false;
     }
     if (draw_nav_item("cam", u8"摄像机", g_show_camera)) {
@@ -5580,16 +5422,6 @@ void draw() {
       g_show_settings = false;
       g_show_build_lock = false;
       g_show_protocol_lock = false;
-      g_show_time = false;
-      g_show_lua = false;
-      g_show_misc = false;
-    }
-    if (draw_nav_item("lua", u8"动画 / Lua", g_show_lua)) {
-      g_show_lua = true;
-      g_show_settings = false;
-      g_show_build_lock = false;
-      g_show_protocol_lock = false;
-      g_show_camera = false;
       g_show_time = false;
       g_show_misc = false;
     }
@@ -5600,7 +5432,6 @@ void draw() {
       g_show_protocol_lock = false;
       g_show_camera = false;
       g_show_time = false;
-      g_show_lua = false;
     }
     if (draw_nav_item("ui", u8"界面设置", g_show_settings)) {
       g_show_settings = true;
@@ -5608,7 +5439,6 @@ void draw() {
       g_show_protocol_lock = false;
       g_show_camera = false;
       g_show_time = false;
-      g_show_lua = false;
       g_show_misc = false;
     }
     ImGui::EndChild();
@@ -5623,8 +5453,6 @@ void draw() {
       draw_protocol_lock_panel();
     } else if (g_show_camera) {
       draw_camera_panel();
-    } else if (g_show_lua) {
-      draw_lua_panel();
     } else if (g_show_misc) {
       draw_misc_panel();
     } else if (g_group >= 0 && g_group < group_count) {

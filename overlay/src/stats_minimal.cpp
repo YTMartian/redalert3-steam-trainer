@@ -48,10 +48,8 @@ void power_text(char* out, size_t n, const Row& r) {
   std::snprintf(out, n, "%s/%s", used, total);
 }
 
-void row_label(char* out, size_t n, const Row& r) {
-  const char* title = (r.name && r.name[0]) ? r.name : u8"玩家";
-  std::snprintf(out, n, "%s%s%s", title, r.is_local ? u8" ·己" : "",
-                r.defeated ? u8" ·败" : "");
+const char* faction_label(const Row& r) {
+  return r.name && r.name[0] && std::strcmp(r.name, u8"玩家") != 0 ? r.name : u8"未知";
 }
 
 ImU32 accent_of(const Row& r) {
@@ -144,43 +142,20 @@ void Measure(Cols* c, const Row* rows, int n, float avail, float px) {
   if (!c) return;
   c->name = c->money = c->power = c->unit = c->build = 0.f;
   c->gap = px * 6.f;
-  char a[32], b[48], lab[128];
-  float name_max = ImGui::CalcTextSize(u8"玩家").x;
-  // 兵种图标不设表头：图标本身就说明是什么，排在电力列右边。
-  c->unit = 0.f;
-  const float cell = (std::max)(cell_px(ImGui::GetTextLineHeight()), px * 28.f *
-                                    ((g_chip_scale > 0.05f) ? g_chip_scale : 1.f));
-  const float igap = px * 3.f;
-  float strip_max = 0.f;
+  char a[32], b[48];
+  c->name = ImGui::CalcTextSize(u8"阵营").x;
+  c->money = ImGui::CalcTextSize(u8"资金").x;
+  c->power = ImGui::CalcTextSize(u8"电力").x;
   for (int i = 0; i < n; ++i) {
-    const Row& r = rows[i];
-    money_text(a, sizeof(a), r);
-    power_text(b, sizeof(b), r);
-    row_label(lab, sizeof(lab), r);
-    name_max = (std::max)(name_max, ImGui::CalcTextSize(lab).x);
+    money_text(a, sizeof(a), rows[i]);
+    power_text(b, sizeof(b), rows[i]);
+    c->name = (std::max)(c->name, ImGui::CalcTextSize(faction_label(rows[i])).x);
     c->money = (std::max)(c->money, ImGui::CalcTextSize(a).x);
     c->power = (std::max)(c->power, ImGui::CalcTextSize(b).x);
-    int total = 0;
-    for (int k = 0; k < r.unit_count; ++k) {
-      if (r.units[k].count > 0) ++total;
-    }
-    if (total > 0) {
-      strip_max = (std::max)(strip_max, (float)total * (cell + igap) - igap);
-    }
   }
-  // 列宽分配顺序：先保图标（极简模式的主角），再保数字，名字最后让位，
-  // 最少留 4 个字，超出的部分走省略号。
-  const float dot_w = (std::max)(6.f, ImGui::GetTextLineHeight() * 0.55f);
-  const float name_x_off = px * 5.f + dot_w + px * 6.f;
-  c->name_off = name_x_off;
-  const float min_name = ImGui::CalcTextSize(u8"玩家名").x;
-  const float rest = c->money + c->power + strip_max + c->gap * 4.f;
-  const float room = avail - name_x_off - rest - px * 4.f;
-  c->name = (std::min)(name_max, (std::max)(min_name, room));
-  // 窗口极窄时再压列间距，压到 3px 为止。
-  while (c->gap > px * 3.f && name_x_off + c->name + rest - c->gap > avail) {
-    c->gap -= px;
-  }
+  c->name_off = px * 11.f + (std::max)(6.f, ImGui::GetTextLineHeight() * 0.55f);
+  if (c->name_off + c->name + c->money + c->power + 3 * c->gap + cell_px(ImGui::GetTextLineHeight()) > avail)
+    c->gap = px * 3.f;
 }
 
 void DrawHeader(const Cols& c, float px) {
@@ -193,7 +168,7 @@ void DrawHeader(const Cols& c, float px) {
 
   // 表头和行同序：玩家 → 资金 → 电力，全部左起。
   const ImU32 head = skin::Fade(SK().text3, 0.90f);
-  dl->AddText(ImVec2(p0.x + px * 5.f, p0.y), head, u8"玩家");
+  dl->AddText(ImVec2(p0.x + px * 5.f, p0.y), head, u8"阵营");
   float x = p0.x + c.name_off + c.name + c.gap;
   auto cell = [&](const char* text, float w) {
     const ImVec2 ts = ImGui::CalcTextSize(text);
@@ -214,9 +189,23 @@ void DrawRow(const Row& r, int index, const Cols& c, float px, ImVec2* out_min,
   const float cell = (std::max)(cell_px(lh), px * 28.f *
                                     ((g_chip_scale > 0.05f) ? g_chip_scale : 1.f));
   const float igap = px * 3.f;
-  // 行高由图标决定（图标比一行字高），字在格子里垂直居中。
-  const float row_h = (std::max)(lh + px * 3.f, cell + px * 3.f);
   const float avail = ImGui::GetContentRegionAvail().x;
+  const float first_x = c.name_off + c.name + c.money + c.power + 3.f * c.gap;
+
+  auto capacity = [&](float left) {
+    return (std::max)(0, static_cast<int>((avail - px * 4.f - left + igap) / (cell + igap)));
+  };
+  int total = 0;
+  for (int i = 0; i < r.unit_count; ++i) {
+    if (r.units[i].count > 0) ++total;
+  }
+  const int first = capacity(first_x);
+  const float icon_x = first ? first_x : px * 5.f;
+  const int per_line = (std::max)(1, capacity(icon_x));
+  const int remaining = (std::max)(0, total - first);
+  const int extra_lines = (remaining + per_line - 1) / per_line;
+  const float first_h = (first && total ? (std::max)(lh, cell) : lh) + igap;
+  const float row_h = first_h + extra_lines * (cell + igap);
   const ImVec2 p0 = ImGui::GetCursorScreenPos();
   const ImVec2 p1(p0.x + avail, p0.y + row_h);
   ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -230,14 +219,14 @@ void DrawRow(const Row& r, int index, const Cols& c, float px, ImVec2* out_min,
   const ImU32 accent = accent_of(r);
   if (r.is_local) dl->AddRectFilled(p0, ImVec2(p0.x + px * 2.f, p1.y), accent, px);
 
-  const float cy = p0.y + row_h * 0.5f;
+  const float cy = p0.y + first_h * 0.5f;
 
   // 一行从左到右依次排：玩家名 → 资金 → 电力 → 兵种图标，全部左起，
   // 每列宽度按本帧最大值统一，所以上下行的数字和图标能对齐。
-  char money_s[32], power_s[48], label[128];
+  char money_s[32], power_s[48];
   money_text(money_s, sizeof(money_s), r);
   power_text(power_s, sizeof(power_s), r);
-  row_label(label, sizeof(label), r);
+  const char* label = faction_label(r);
   ImU32 power_col = skin::Fade(SK().text3, 0.92f);
   if (r.has_power) {
     // 供需判定统一走 skin::PowerLevelOf：使用 > 总量（或贴顶）一定是红。
@@ -252,14 +241,7 @@ void DrawRow(const Row& r, int index, const Cols& c, float px, ImVec2* out_min,
                     accent, px * 1.5f);
   const float name_x = p0.x + c.name_off;
   const ImU32 name_col = r.defeated ? skin::Fade(SK().text3, 0.92f) : SK().text;
-  if (ImGui::CalcTextSize(label).x <= c.name) {
-    dl->AddText(ImVec2(name_x, cy - lh * 0.5f), name_col, label);
-  } else {
-    // 用裁剪区截断：字形在列边界处干脆断掉，不出现"…"。
-    dl->PushClipRect(ImVec2(name_x, cy - lh), ImVec2(name_x + c.name, cy + lh), true);
-    dl->AddText(ImVec2(name_x, cy - lh * 0.5f), name_col, label);
-    dl->PopClipRect();
-  }
+  dl->AddText(ImVec2(name_x, cy - lh * 0.5f), name_col, label);
 
   // 资金列：在列内右对齐，位数不同的行也能对整齐。
   float x = name_x + c.name + c.gap;
@@ -277,44 +259,24 @@ void DrawRow(const Row& r, int index, const Cols& c, float px, ImVec2* out_min,
   }
 
   // 兵种区：紧跟电力列，从左往右依次排，只有图标格子。
-  int total = 0;
-  for (int i = 0; i < r.unit_count; ++i) {
-    if (r.units[i].count > 0) ++total;
-  }
   char empty_s[24];
   if (r.unit_total > 0) std::snprintf(empty_s, sizeof(empty_s), u8"×%d", r.unit_total);
   else std::snprintf(empty_s, sizeof(empty_s), u8"—");
   const float strip_left = x;
-  const float right = p1.x - px * 4.f;
-  const float chip_y = cy - cell * 0.5f;
-  float ix = strip_left;
   int drawn = 0;
-  bool clipped = false;
   // 格子的描边颜色跟玩家色走，和精简模式保持一致（自己用金钱色高亮）。
   const ImU32 chip_border =
       r.is_local ? skin::Fade(SK().money, 0.70f) : skin::Fade(accent, 0.72f);
   for (int i = 0; i < r.unit_count; ++i) {
     const UnitIcon& u = r.units[i];
     if (u.count <= 0) continue;
-    const float need = cell + (drawn + 1 >= total ? 0.f : igap);
-    if (ix + need > right) {
-      clipped = true;
-      break;
-    }
-    draw_chip(dl, ImVec2(ix, chip_y), cell, u, chip_border, r.defeated);
-    ix += cell + igap;
+    const bool top = drawn < first;
+    const int wrapped = drawn - first;
+    const float left = icon_x;
+    const int col = top ? drawn : wrapped % per_line;
+    const float y = top ? cy - cell * 0.5f : p0.y + first_h + (wrapped / per_line) * (cell + igap);
+    draw_chip(dl, ImVec2(p0.x + left + col * (cell + igap), y), cell, u, chip_border, r.defeated);
     ++drawn;
-  }
-  if (clipped && drawn < total) {
-    // 放不下的兵种直接不画（不加省略号，保持干净）。
-  }
-  static const bool trace_rows = std::getenv("RA3_STATS_TRACE") != nullptr;
-  if (trace_rows) {
-    std::fprintf(stderr,
-                 "row %d name=%s avail=%.1f cell=%.1f total=%d drawn=%d "
-                 "strip=%.1f right=%.1f clip=%d\n",
-                 index, r.name, avail, cell, total, drawn, strip_left, right,
-                 clipped ? 1 : 0);
   }
   if (total == 0) {
     // 没有兵种条目：给总数或短横，绝不整段留白（否则看起来就是"没显示"）。

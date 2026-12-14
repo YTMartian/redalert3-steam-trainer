@@ -157,8 +157,7 @@ void DrawScrollTest() {
 // 并排放一个正常宽度和一个窄窗口：列对齐、行高、窄窗口下名字的省略号截断
 // 都在一张图里看得见。配 --shot= 导出位图。
 void DrawStatsMinimalTest() {
-  static const char* kNames[] = {u8"玩家一", u8"LongPlayerName_Alpha", u8"老张",
-                                 u8"Player_07_Extra_Long_Name", u8"电脑-AI", u8"观战"};
+  static const char* kNames[] = {u8"苏联", u8"盟军", u8"苏联", u8"帝国", u8"盟军", u8"苏联"};
   // 每行挂几个兵种，名字只用首字做占位图标（预览没有游戏纹理）。
   static const char* kUnits[][7] = {
       {u8"征召兵", u8"防空部队", u8"磁暴步兵", u8"恐怖机器人", u8"天启坦克", u8"基洛夫飞艇", nullptr},

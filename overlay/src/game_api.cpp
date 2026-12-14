@@ -1,4 +1,5 @@
 #include "game_api.h"
+#include "highfps.h"
 #include "game_api_internal.h"
 #include "embedded_payload.h"
 
@@ -585,6 +586,8 @@ void init() {
     }
     g_module = game.base;
     select_hook_table(true);
+    time_control_install();
+    misc_install();
     log("uprising 1.0 base 0x%X, retail guards skipped", g_module);
     return;
   }
@@ -602,11 +605,11 @@ void init() {
   install_roster_hooks();
   camera_install_hook();
   time_control_install();
-  lua_bridge_install();
   misc_install();
 }
 
 void shutdown() {
+  highfps::shutdown();
   detach();
   log("DLL detaching");
   if (g_cs_ready) {
@@ -1531,23 +1534,30 @@ bool pulse_flag(uint32_t offset, float hold_sec) {
   return true;
 }
 
+static uint32_t selection_word(uint32_t addr) {
+  __try {
+    return *reinterpret_cast<const uint32_t*>(addr);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return 0;
+  }
+}
+
 std::vector<uint32_t> selected_entities(int limit) {
   std::vector<uint32_t> out;
   if (!g_module) return out;
-  uint32_t mgr = *reinterpret_cast<uint32_t*>(g_module + kMgrRva);
+  const uint32_t mgr_rva = g_uprising ? 0x8F3284u : kMgrRva;
+  uint32_t mgr = selection_word(g_module + mgr_rva);
   if (!is_ptr(mgr)) return out;
-  uint32_t count = *reinterpret_cast<uint32_t*>(mgr + 0x5C);
-  uint32_t node = *reinterpret_cast<uint32_t*>(mgr + 0x50);
-  int steps = (count > 0 && count <= (uint32_t)limit) ? (int)count : limit;
-  uint32_t head = node;
-  for (int i = 0; i < steps; ++i) {
-    if (!is_ptr(node)) break;
-    uint32_t obj = *reinterpret_cast<uint32_t*>(node + 8);
+  const uint32_t head = mgr + (g_uprising ? 0x54u : 0x50u);
+  const uint32_t count = selection_word(head + 0xC);
+  uint32_t node = selection_word(head);
+  for (int i = 0; i < limit && (uint32_t)i < count && is_ptr(node) && node != head; ++i) {
+    uint32_t obj = selection_word(node + 8);
     if (is_ptr(obj)) {
-      uint32_t ent = *reinterpret_cast<uint32_t*>(obj + 0x138);
+      uint32_t ent = selection_word(obj + 0x138);
       if (is_ptr(ent)) out.push_back(ent);
     }
-    uint32_t nxt = *reinterpret_cast<uint32_t*>(node);
+    uint32_t nxt = selection_word(node);
     if (!is_ptr(nxt) || nxt == head || nxt == node) break;
     node = nxt;
   }
@@ -1557,12 +1567,14 @@ std::vector<uint32_t> selected_entities(int limit) {
 static std::vector<uint32_t> g_sel_cache;
 
 void refresh_selection_cache() {
+  if (g_uprising) return;
   auto live = selected_entities();
   if (!live.empty()) g_sel_cache = std::move(live);
 }
 
 std::vector<uint32_t> selected_entities_stable(int limit) {
   auto live = selected_entities(limit);
+  if (g_uprising) return live;
   if (!live.empty()) {
     g_sel_cache = live;
     return live;
@@ -1572,7 +1584,7 @@ std::vector<uint32_t> selected_entities_stable(int limit) {
 
 int selected_count() {
   auto live = selected_entities();
-  if (!live.empty()) return (int)live.size();
+  if (g_uprising || !live.empty()) return (int)live.size();
   return (int)g_sel_cache.size();
 }
 
@@ -1708,9 +1720,6 @@ static const HotkeySlot kDefaultHotkeys[] = {
     {"time_toggle", "time_toggle", 'T', true, false, false},
     {"time_fast", "time_fast", 'W', true, true, false},
     {"time_restore", "time_restore", 'Q', true, true, false},
-    // 动画 / Lua（对应 CameraBridge 的动画跟踪与 Lua 桥，可自行改键）
-    {"lua_probe", "lua_probe", 'L', true, false, false},
-    {"lua_dump_state", "lua_dump_state", 'L', true, true, false},
 };
 
 static HotkeySlot g_hotkeys[40];
@@ -1900,7 +1909,7 @@ static const FeatureInfo kFeatures[] = {
     {"cam_stop", u8"停止摄像机动画", "engine", 0},
     {"cam_mark", u8"记录摄像机节点", "engine", 0},
     {"cam_save", u8"保存摄像机轨道", "engine", 0},
-    {"time_toggle", u8"时间加速 开/关", "engine", 0},
+    {"time_toggle", u8"冻结 / 恢复游戏时间", "engine", 0},
     {"time_1x", u8"常速 1.0x", "engine", 0},
     {"time_fast", u8"加速 2.0x", "engine", 0},
     {"time_fast3", u8"加速 3.0x", "engine", 0},
@@ -1908,8 +1917,6 @@ static const FeatureInfo kFeatures[] = {
     {"time_fast6", u8"加速 6.0x", "engine", 0},
     {"time_fast8", u8"加速 8.0x", "engine", 0},
     {"time_restore", u8"恢复游戏时间", "engine", 0},
-    {"lua_probe", u8"读取动画 Lua 变量", "engine", 0},
-    {"lua_dump_state", u8"输出 Lua 状态", "engine", 0},
 };
 
 static const char* kGroupRes[] = {"money_sel", "money", "power", "scpoint", "haveallsc", "fastbuild", "oremine"};
@@ -1929,13 +1936,6 @@ static const char* kGroupTime[] = {"time_toggle", "time_1x", "time_fast", "time_
 const char* const* time_feature_keys(int* count) {
   if (count) *count = (int)(sizeof(kGroupTime) / sizeof(kGroupTime[0]));
   return kGroupTime;
-}
-
-static const char* kGroupLua[] = {"lua_probe", "lua_dump_state"};
-// 动画 / Lua 的快捷键也并入「动画 / Lua」面板页，不再单独占一个左侧分组。
-const char* const* lua_feature_keys(int* count) {
-  if (count) *count = (int)(sizeof(kGroupLua) / sizeof(kGroupLua[0]));
-  return kGroupLua;
 }
 
 static const GroupInfo kGroups[] = {

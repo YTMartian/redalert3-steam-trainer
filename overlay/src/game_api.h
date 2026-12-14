@@ -188,7 +188,9 @@ void roster_tick();
 void roster_set_active(bool on);
 bool roster_active();
 // True while open-panel seed still has a pending enqueue walk or classify queue.
-bool roster_seed_pending();
+unsigned roster_epoch();
+unsigned roster_revision();
+void refresh_field_roster(MatchEconomy* out);
 // 协议无冷却 / 超级武器：清掉己方超级武器计时表里的每一项（含超能波毁灭装置）。
 void refresh_power_cooldowns();
 void build_lock_sync_disable_superweapon();
@@ -389,7 +391,7 @@ const char* camera_file_path();
 bool camera_engine_cmd(const char* key, bool* handled, std::string* out_msg);
 
 // ---------------------------------------------------------------------------
-// 游戏时间控制（加速）
+// 时间冻结独立于下方的加速倍率。
 //
 // 真正的速度量是 [0x00CB409C]：引擎 0x00655166 读它算「每帧逻辑更新次数」
 //     00655166  mov eax, [0xcb409c]
@@ -400,6 +402,8 @@ bool camera_engine_cmd(const char* key, bool* handled, std::string* out_msg);
 // 旧实现写的 [[0xCE8138]+0x54] 其实是亮度，已停止写入。
 // ---------------------------------------------------------------------------
 void time_control_install();
+bool time_control_frozen();
+bool time_gate_ready();
 void time_control_tick();  // 由 Present 每帧调用
 // 读取显示选项字段：scale_out = [[0xCE8138]+0x54]（亮度），
 // factor_out = [[0xCE8138]+0x30]（GameSpeedFactor）。返回是否读到合法值。
@@ -568,55 +572,6 @@ bool misc_light_lock();
 void misc_restore_lights();
 bool misc_engine_cmd(const char* key, bool* handled, std::string* out_msg);
 
-// ---- Lua 桥（对应 CameraBridge 的 RA3Lua / RA3LuaBridge） -------------------
-// 一个 Lua 值的快照。type = -1 表示没读到；否则就是 Lua 的类型标签。
-struct LuaGlobal {
-  int type = -1;
-  double number = 0.0;
-  char text[256] = {};
-};
-
-// 动画相关的 Lua 全局变量快照（对应原版插件的动画跟踪）。
-struct LuaAnimInfo {
-  bool valid = false;
-  LuaGlobal game_object_address;      // AnimationLuaGetCurrentGameObjectAddress
-  LuaGlobal game_object_id;           // AnimationLuaGetCurrentGameObjectId
-  LuaGlobal will_switch_animation;    // willSwitchAnimation
-  LuaGlobal will_switch_pause;        // willSwitchPause
-  LuaGlobal game_time;                // gameTime
-  LuaGlobal relative_time;            // relativeTime
-};
-
-// 安装 Lua API hook（init 时自动调用，可重复调用）。
-void lua_bridge_install();
-// 由 Present 每帧调用：只重试安装 / 打印状态，不再碰 lua_State（读脚本必须留在游戏线程）。
-void lua_bridge_tick();
-bool lua_bridge_ready();
-uint32_t lua_bridge_state();   // 捕获到的 lua_State*（0 = 还没有）
-int lua_bridge_hook_state();   // -1 = 未装好，1 = 已装好
-int lua_bridge_api_hits();
-const char* lua_type_name(int type);
-
-// 读 / 写 Lua 全局变量。全部做了地址与栈校验，失败返回 false 而不是乱写。
-// 读、写都只入队，真正的 Lua 调用由游戏线程在下一次 Lua API 调用时执行
-// （Lua 的读写会分配内存、改栈，渲染线程做会和脚本析构/GC 撞车）。
-bool lua_request_read(const char* name);
-// 取回上一次异步读取的结果；每次新结果只返回一次。
-bool lua_read_take(LuaGlobal* out, char* name_out, size_t name_len);
-bool lua_global_write_string(const char* name, const char* value);
-bool lua_global_write_number(const char* name, double value);
-bool lua_global_write_nil(const char* name);
-// 还没被游戏线程执行的请求条数（面板上显示）。
-int lua_pending_writes();
-
-// 动画探针
-bool lua_anim_read(LuaAnimInfo* out);
-int lua_anim_probe_count();
-const char* lua_anim_probe_name(int index);
-const char* lua_anim_probe_label(int index);
-
-bool lua_bridge_engine_cmd(const char* key, bool* handled, std::string* out_msg);
-
 // 对局时钟（秒）。返回 false 表示当前没有进行中的对局。
 bool battle_clock(float* seconds_out);
 // 对局结束代次：每次"真正退局"（离开对局后连续 500ms 都不在对局里）自增一次。
@@ -644,8 +599,6 @@ const FeatureInfo* find_feature(const char* key);
 const GroupInfo* groups(int* count);
 // 时间类快捷键的 key 列表（原本是「时间控制（快捷键）」分组；现已并入时间控制面板页）。
 const char* const* time_feature_keys(int* count);
-// 动画 / Lua 快捷键的 key 列表（同上，原分组已并入面板页）。
-const char* const* lua_feature_keys(int* count);
 bool feature_enabled(const char* key);
 const char* hotkey_hint(const char* key);  // live binding, e.g. "Ctrl+F1"; null if none
 

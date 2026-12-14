@@ -185,6 +185,7 @@ const char* alias_image_name(const char* type_key, const char* disp) {
       const char* img;
     };
     static const Pair kKey[] = {
+        {"SovietHeavyWalkerVehicle", u8"收割者"},
         {"SovietSurveyor", u8"史普尼克勘探车"},
         {"SovietSurveyor_Naval", u8"史普尼克勘探车"},
         {"SovietAntiStructureVehicle", u8"V4导弹发射车"},

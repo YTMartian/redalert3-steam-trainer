@@ -29,6 +29,8 @@
 // ---------------------------------------------------------------------------
 #include "game_api.h"
 #include "game_api_internal.h"
+#include "MinHook.h"
+#include "highfps.h"
 
 #include <windows.h>
 #include <cmath>
@@ -39,6 +41,71 @@
 namespace {
 
 constexpr uint32_t kModBase = 0x400000;
+
+// Retail 1.12 / Uprising 1.0 save the pause decision in BL at 64162B / 64E03B.
+// Keep vt+94 (665550 / 670CE0), then let the native BL test skip +58/+60
+// and vt+90 (655040 / 661380). Clear +C4 before the first render tick.
+volatile LONG g_frozen = 0;
+void* g_frame_resume = nullptr;
+uint32_t g_render_slot = 0;
+bool g_freeze_ready = false;
+
+using highfps::alpha;
+using highfps::pending;
+using highfps::apply;
+__declspec(naked) void frame_gate() {
+  __asm {
+    cmp dword ptr [pending], 0
+    je check_pause
+    pushad
+    push esi
+    call apply
+    add esp, 4
+    popad
+  check_pause:
+    cmp dword ptr [g_frozen], 0
+    je interpolate
+    mov bl, 1
+    mov eax, [g_render_slot]
+    mov eax, [eax]
+    test eax, eax
+    jz original
+    mov byte ptr [eax + 0C4h], 0
+  interpolate:
+    cmp dword ptr [alpha], 0
+    je original
+    call dword ptr [alpha]
+  original:
+    jmp dword ptr [g_frame_resume]
+  }
+}
+
+bool install_frame_gate(uint32_t base) {
+  if (!base) return false;
+  const bool ep1 = game_api::uprising_active();
+  const uint32_t site_va = ep1 ? 0x64E03D : 0x64162D;
+  auto* site = reinterpret_cast<unsigned char*>(base + (site_va - kModBase));
+  g_render_slot = base + ((ep1 ? 0xCF3298 : 0xCE08F0) - kModBase);
+  const unsigned char expected[] = {
+      0x8B,0x06,0x8B,0x90,0x94,0,0,0,0x8B,0xCE,0xFF,0xD2,
+      0x84,0xDB,0x74,0x21,0xA1,0,0,0,0,0xC6,0x80,0xC4,0,0,0,0};
+  if (site[-2] != 0x8A || site[-1] != 0xD8 ||
+      std::memcmp(site, expected, 17) ||
+      std::memcmp(site + 17, &g_render_slot, 4) ||
+      std::memcmp(site + 21, expected + 21, sizeof(expected) - 21)) {
+    game_api::log("time: frame gate signature mismatch");
+    return false;
+  }
+  MH_STATUS st = MH_Initialize();
+  if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED) return false;
+  st = MH_CreateHook(site, reinterpret_cast<void*>(&frame_gate), &g_frame_resume);
+  if (st == MH_OK) {
+    st = MH_EnableHook(site);
+    if (st != MH_OK) MH_RemoveHook(site);
+  }
+  game_api::log("time: frame gate status=%d site=%08X", (int)st, site_va);
+  return st == MH_OK;
+}
 constexpr uint32_t kGlobalDataPtrVa = 0x00CE8138;  // -> 显示/选项缓存对象
 constexpr uint32_t kSetSpeedPctVa = 0x006F91C0;    // 已查明：重新应用“Brightness”，不再调用
 constexpr uint32_t kOffSpeedFactor = 0x30;         // GameSpeedFactor（选项字段，速度候选）
@@ -405,6 +472,9 @@ void set_speed_target(int target) {
 namespace game_api {
 
 void time_control_install() {
+  if (!g_freeze_ready) g_freeze_ready = install_frame_gate(loaded_module());
+  // Uprising only uses the frame gate. All speed probes below are retail-only.
+  if (uprising_active()) return;
   if (!g_tc_cs_ready) {
     InitializeCriticalSection(&g_tc_cs);
     g_tc_cs_ready = true;
@@ -427,6 +497,7 @@ void time_control_install() {
 
 // 由 Present 每帧调用。
 void time_control_tick() {
+  if (g_frozen && !battle_clock(nullptr)) InterlockedExchange(&g_frozen, 0);
   if (!g_tc_cs_ready) return;
 
   uint32_t obj = 0;
@@ -547,6 +618,7 @@ float time_control_scale() {
 
 // 恢复原始值并关闭控制。
 void time_control_restore() {
+  InterlockedExchange(&g_frozen, 0);
   if (!g_tc_cs_ready) return;
   EnterCriticalSection(&g_tc_cs);
   g_enabled = false;
@@ -649,15 +721,28 @@ bool time_control_ff_auto() {
   return v;
 }
 
-// engine/hotkey 入口。handled=false 表示不是本模块的键。
-//
-// 加速倍率热键不认领任何键。旧实现会改写 [0xCB4098] logicFPS，
-// 这里一律不处理，按下去什么都不会发生。
+bool time_control_frozen() { return g_frozen != 0; }
+bool time_gate_ready() { return g_freeze_ready; }
+
 bool time_control_engine_cmd(const char* key, bool* handled, std::string* out_msg) {
-  (void)key;
-  (void)out_msg;
   if (handled) *handled = false;
-  return false;
+  if (!key) return false;
+  const bool restore = std::strcmp(key, "time_restore") == 0;
+  if (!restore && std::strcmp(key, "time_toggle") != 0) return false;
+  if (handled) *handled = true;
+  if (restore || time_control_frozen()) {
+    if (restore) time_control_restore();
+    else InterlockedExchange(&g_frozen, 0);
+    if (out_msg) *out_msg = u8"已解除时间冻结";
+    return true;
+  }
+  if (!g_freeze_ready || !battle_clock(nullptr)) {
+    if (out_msg) *out_msg = g_freeze_ready ? u8"请先进入单人对局" : u8"时间冻结未就绪，请检查游戏版本或挂点冲突";
+    return false;
+  }
+  InterlockedExchange(&g_frozen, 1);
+  if (out_msg) *out_msg = u8"已冻结游戏时间，可继续移动镜头";
+  return true;
 }
 
 #if 0  // 旧的倍率预设，保留备查（不要再接回热键）

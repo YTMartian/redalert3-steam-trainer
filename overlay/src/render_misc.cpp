@@ -31,8 +31,16 @@ constexpr uint32_t kOffHealth = 0x139;            // byte 血条 + 维修标志
 
 constexpr uint32_t kLightCfgPtrVa = 0x00CE0D78;   // -> 光照配置对象
 constexpr uint32_t kOffLightStruct = 0x24;        // 光照结构
-constexpr uint32_t kShadowSizeVa = 0x00CEEDB4;    // int
-constexpr uint32_t kShadowDistVa = 0x00CEEDB8;    // float
+struct ShadowLayout {
+  uint32_t size, distance, options, dimensions, uv, set_size, configure;
+};
+constexpr ShadowLayout kRetailShadow = {
+    0xCEEDB4, 0xCEEDB8, 0xCE8128, 0xCD8D9C, 0xCD8DA0, 0x4DE4E0, 0x928A50};
+constexpr ShadowLayout kUprisingShadow = {
+    0xD01554, 0xD01558, 0xCFAB28, 0xCEB71C, 0xCEB720, 0x4E4560, 0x8CABA0};
+const ShadowLayout& shadow_layout() {
+  return game_api::uprising_active() ? kUprisingShadow : kRetailShadow;
+}
 
 // 光照 4 组，各自的结构内偏移（RGB 连续三个 float）。
 constexpr uint32_t kLightOffs[4] = {0x00, 0x0C, 0x30, 0x54};
@@ -108,20 +116,20 @@ bool valid_shadow_size(int size) {
 void apply_shadow_size(uint32_t base, int size, bool in_battle) {
   if (!base || !size) return;
   __try {
-    const uint32_t config = base + (kShadowSizeVa - kModBase);
+    const uint32_t config = base + (shadow_layout().size - kModBase);
     if (rd_i32(config) != size) wr_i32(config, size);
     if (!in_battle) return;
-    const uint32_t options = rd_u32(base + (0xCE8128 - kModBase));
+    const uint32_t options = rd_u32(base + (shadow_layout().options - kModBase));
     if (!is_ptr(options) || !rd_u8(options + 0x305)) return;
-    const uint32_t dim = rd_u32(base + (0xCD8D9C - kModBase));
-    const uint32_t uv = rd_u32(base + (0xCD8DA0 - kModBase));
+    const uint32_t dim = rd_u32(base + (shadow_layout().dimensions - kModBase));
+    const uint32_t uv = rd_u32(base + (shadow_layout().uv - kModBase));
     if (!is_ptr(dim) || !is_ptr(uv)) return;
     const uint32_t current = rd_u32(dim + 0x4C);
     if (!is_ptr(current) || rd_i32(current) == size ||
         !is_ptr(rd_u32(dim + 0x50)) || !is_ptr(rd_u32(uv + 0x50)) ||
         !is_ptr(rd_u32(dim + 0x34)) || !is_ptr(rd_u32(uv + 0x34))) return;
     using SetRenderSize = void(__cdecl*)(int);
-    reinterpret_cast<SetRenderSize>(base + (0x4DE4E0 - kModBase))(size);
+    reinterpret_cast<SetRenderSize>(base + (shadow_layout().set_size - kModBase))(size);
     game_api::log("misc: applied shadow render size %d", size);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     ++g_write_fail;
@@ -204,14 +212,14 @@ void misc_read(MiscState* out) {
     }
   }
 
-  const uint32_t base = module_base();
+  const uint32_t base = loaded_module();
   if (base) {
     int32_t sz = 0;
     float d = 0.f;
     bool ok = false;
     __try {
-      sz = rd_i32(base + (kShadowSizeVa - kModBase));
-      d = rd_f32(base + (kShadowDistVa - kModBase));
+      sz = rd_i32(base + (shadow_layout().size - kModBase));
+      d = rd_f32(base + (shadow_layout().distance - kModBase));
       ok = true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
       ok = false;
@@ -294,7 +302,7 @@ void misc_tick() {
   }
 
   const int requested = InterlockedCompareExchange(&g_requested_shadow_size, 0, 0);
-  if (requested) apply_shadow_size(module_base(), requested, in_battle);
+  if (requested) apply_shadow_size(loaded_module(), requested, in_battle);
   // Only the static configuration above is written outside a match.
   if (!in_battle) return;
 
@@ -339,12 +347,12 @@ void misc_tick() {
     }
   }
 
-  const uint32_t base = module_base();
+  const uint32_t base = loaded_module();
   if (base && want_dist) {
     __try {
-      const float cur = rd_f32(base + (kShadowDistVa - kModBase));
+      const float cur = rd_f32(base + (shadow_layout().distance - kModBase));
       const float d = cur - dist_val;
-      if (!(d > -0.01f && d < 0.01f)) wr_f32(base + (kShadowDistVa - kModBase), dist_val);
+      if (!(d > -0.01f && d < 0.01f)) wr_f32(base + (shadow_layout().distance - kModBase), dist_val);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
       g_write_fail++;
     }
@@ -405,15 +413,15 @@ bool misc_set_shadow_size(int size, std::string* out_msg) {
     if (out_msg) *out_msg = u8"杂项：阴影贴图大小只能是 1024 / 2048 / 4096 / 8192";
     return false;
   }
-  const uint32_t base = module_base();
+  const uint32_t base = loaded_module();
   if (!base) {
-    if (out_msg) *out_msg = u8"杂项：未找到零售版 1.12 模块，阴影贴图不可用";
+    if (out_msg) *out_msg = u8"杂项：未找到支持的游戏模块，阴影贴图不可用";
     return false;
   }
   int32_t cur = 0;
   bool ok = false;
   __try {
-    cur = rd_i32(base + (kShadowSizeVa - kModBase));
+    cur = rd_i32(base + (shadow_layout().size - kModBase));
     ok = true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     ok = false;
@@ -428,7 +436,7 @@ bool misc_set_shadow_size(int size, std::string* out_msg) {
   LeaveCriticalSection(&g_cs);
   if (cur != size) {
     __try {
-      wr_i32(base + (kShadowSizeVa - kModBase), size);
+      wr_i32(base + (shadow_layout().size - kModBase), size);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
       if (out_msg) *out_msg = u8"杂项：写入阴影贴图大小失败";
       return false;
@@ -446,15 +454,15 @@ bool misc_set_shadow_distance(float dist, std::string* out_msg) {
     if (out_msg) *out_msg = u8"杂项：最大阴影距离超出范围";
     return false;
   }
-  const uint32_t base = module_base();
+  const uint32_t base = loaded_module();
   if (!base) {
-    if (out_msg) *out_msg = u8"杂项：未找到零售版 1.12 模块，阴影距离不可用";
+    if (out_msg) *out_msg = u8"杂项：未找到支持的游戏模块，阴影距离不可用";
     return false;
   }
   float cur = 0.f;
   bool ok = false;
   __try {
-    cur = rd_f32(base + (kShadowDistVa - kModBase));
+    cur = rd_f32(base + (shadow_layout().distance - kModBase));
     ok = finite_f(cur) && cur >= 0.f && cur <= 1000000.f;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     ok = false;
@@ -469,7 +477,7 @@ bool misc_set_shadow_distance(float dist, std::string* out_msg) {
   g_shadow_dist = dist;
   LeaveCriticalSection(&g_cs);
   __try {
-    wr_f32(base + (kShadowDistVa - kModBase), dist);
+    wr_f32(base + (shadow_layout().distance - kModBase), dist);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     if (out_msg) *out_msg = u8"杂项：写入最大阴影距离失败";
     return false;
@@ -616,9 +624,9 @@ void misc_install() {
     InitializeCriticalSection(&g_cs);
     g_cs_ready = true;
   }
-  const uint32_t base = module_base();
+  const uint32_t base = loaded_module();
   if (base) {
-    void* target = reinterpret_cast<void*>(base + (0x928A50 - kModBase));
+    void* target = reinterpret_cast<void*>(base + (shadow_layout().configure - kModBase));
     const MH_STATUS init = MH_Initialize();
     if ((init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) ||
         MH_CreateHook(target, reinterpret_cast<void*>(&configure_shadow),
@@ -626,7 +634,7 @@ void misc_install() {
         MH_EnableHook(target) != MH_OK) log("misc: map shadow config hook unavailable");
   }
   log("misc: ops ready (robj@0x%X light@0x%X shadow@0x%X/0x%X)", kRenderObjPtrVa,
-      kLightCfgPtrVa, kShadowSizeVa, kShadowDistVa);
+      kLightCfgPtrVa, shadow_layout().size, shadow_layout().distance);
 }
 
 bool misc_engine_cmd(const char* key, bool* handled, std::string* out_msg) {

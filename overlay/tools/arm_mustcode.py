@@ -20,6 +20,19 @@ import os
 import struct
 import sys
 
+if __name__ == '__main__' and sys.argv[1:2] in (['--install-mecha'], ['--manage-mecha']):
+    from mecha_installer import main as install_mecha
+    raise SystemExit(install_mecha())
+
+if __name__ == '__main__' and sys.argv[1:2] == ['--install-mecha-dir']:
+    from pathlib import Path
+    from mecha_installer import install
+    try:
+        install(Path(sys.argv[2]))
+    except Exception:
+        raise SystemExit(1)
+    raise SystemExit(0)
+
 if getattr(sys, 'frozen', False):
     # PyInstaller onefile: payload/trainer/keystone live in _MEIPASS
     ROOT = getattr(sys, '_MEIPASS', os.path.dirname(sys.executable))

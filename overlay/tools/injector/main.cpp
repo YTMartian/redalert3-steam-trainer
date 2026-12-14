@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "injector_res.h"
+#include "../../src/mecha_installer.h"
 
 #ifndef BCRYPT_SHA256_ALGORITHM
 #define BCRYPT_SHA256_ALGORITHM L"SHA256"
@@ -582,6 +583,7 @@ bool unload_module(HANDLE process, DWORD pid, const wchar_t* name, std::wstring*
 
 struct InjectResult {
   bool ok = false;
+  std::wstring game_dir;
   bool needs_admin = false;
   bool wrong_version = false;
   bool wrong_uprising = false;
@@ -649,7 +651,7 @@ InjectResult inject(const std::wstring& dll_path) {
           L"不要从终端、工具或聊天面板里启动。",
           (unsigned long)visible);
     } else {
-      result.message = L"没有找到游戏进程。\n请先启动红警 3，再运行修改器。";
+      result.message = L"请先启动红警 3 或起义时刻，再运行 main.exe。";
     }
     return result;
   }
@@ -718,6 +720,10 @@ InjectResult inject(const std::wstring& dll_path) {
   DWORD exit_code = 0;
   GetExitCodeThread(thread, &exit_code);
   log_line(L"inject: thread exit=%lu", (unsigned long)exit_code);
+  wchar_t image_path[32768];
+  DWORD image_len = _countof(image_path);
+  if (QueryFullProcessImageNameW(process, 0, image_path, &image_len))
+    result.game_dir = dir_of(dir_of(std::wstring(image_path, image_len)));
   CloseHandle(thread);
   VirtualFreeEx(process, remote, 0, MEM_RELEASE);
   CloseHandle(process);
@@ -996,6 +1002,22 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     }
   }
 
+  auto start_installer = [&] {
+    if (mecha_installer::launch(work_dir)) return 0;
+    show_message(false, format(L"无法启动资源包安装程序（错误 %lu）。", GetLastError()));
+    return 1;
+  };
+  if (argc == 3 && _wcsicmp(argv[1], L"--install-mecha") == 0) {
+    const bool ok = mecha_installer::launch(work_dir, argv[2], true);
+    log_line(L"特殊单位资源包安装%s：%s", ok ? L"成功" : L"失败", argv[2]);
+    LocalFree(argv);
+    return ok ? 0 : 1;
+  }
+  if (argc == 2 && _wcsicmp(argv[1], L"--install-mecha") == 0) {
+    LocalFree(argv);
+    return start_installer();
+  }
+
   // 3. 选 DLL：命令行里第一个非 -- 参数优先，否则用刚释出的那份。
   std::wstring dll = join(work_dir, L"ra3_overlay_v4.dll");
   for (int i = 1; i < argc; ++i) {
@@ -1043,7 +1065,20 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     return 1;
   }
 
-  show_message(result.ok, result.message);
+  if (result.ok && !result.game_dir.empty() &&
+      !file_exists(join(result.game_dir, L"Data\\TrainerMechaKing.big"))) {
+    const std::wstring prompt = result.message +
+        L"\n\n是否为当前游戏安装特殊单位资源包？\n"
+        L"安装后下次启动游戏时生效。也可以稍后在「召唤部队 → 特殊单位」安装。";
+    if (MessageBoxW(nullptr, prompt.c_str(), L"注入成功", MB_YESNO | MB_ICONQUESTION |
+                    MB_TOPMOST | MB_SETFOREGROUND) == IDYES &&
+        !mecha_installer::launch(work_dir, result.game_dir)) {
+      MessageBoxW(nullptr, L"安装程序未启动。可在游戏内的「特殊单位」面板重试。",
+                  L"资源包安装", MB_OK | MB_ICONERROR);
+    }
+  } else {
+    show_message(result.ok, result.message);
+  }
   LocalFree(argv);
   return result.ok ? 0 : 1;
 }

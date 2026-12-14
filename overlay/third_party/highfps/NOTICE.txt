@@ -1,0 +1,22 @@
+RA3 High FPS by lemiqx
+=====================
+
+Copyright (C) 2026 lemiqx. All files of this mod except LICENSE.txt are original work by lemiqx.
+You may copy and change them under the GPL v3: keep this notice and the author's name, publish the
+source of your version under the same license, and do not present the mod as your own.
+
+An independent project with its own code: the patch generator (src\Ra3Mod.java, hand-written x86 in a new
+PE section), its emulator tests (src\Ra3ModTest.java), the launcher (src\launcher) and the installer.
+Released under the GNU General Public License, version 3 (see LICENSE.txt).
+
+Inspiration
+-----------
+We were inspired by SAGE-Unlocked by TheeHorse (https://github.com/TheeHorse/SAGE-Unlocked), which first
+researched many of these SAGE engine problems: logic sub-frames, drawable interpolation, particle timing,
+fades, construction progress, camera speed, turrets and vehicle sway. Its documentation helped us find
+where to look. This mod works differently: it is a permanent file patch made by our own generator, and its
+clocks follow real time instead of counting drawn frames.
+
+No Electronic Arts files are included. The launcher and the installer change the user's own copy of
+Data\ra3_1.13.game and keep the original. Command & Conquer and Red Alert are trademarks of Electronic Arts Inc.
+This project is not affiliated with or endorsed by Electronic Arts.

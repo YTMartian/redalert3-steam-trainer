@@ -60,6 +60,11 @@ uint32_t va_of(uint32_t va) {
   return module_base() + (va - kModBase);
 }
 
+static uint32_t game_address(uint32_t retail, uint32_t uprising) {
+  if (!loaded_module()) return 0;
+  return loaded_module() + ((uprising_active() ? uprising : retail) - kModBase);
+}
+
 bool is_ptr(uint32_t v) {
   return v >= 0x10000 && v < 0x7FFF0000u && (v & 3u) == 0;
 }
@@ -701,8 +706,29 @@ static std::string simplify_zh_display(const char* u8) {
   return out;
 }
 
+// Production and deployed templates come from Uprising's StaticStream manifest.
+static const UnitNameEntry kUprisingUnits[] = {
+    {"SovietMortarcycle", u8"火炮机车"},
+    {"SovietDesolatorInfantry", u8"化学部队"},
+    {"SovietHeavyWalkerVehicle", u8"收割机甲"},
+    {"SovietGrinderVehicle", u8"粉碎者"},
+    {"JapanFortressShip", u8"超级要塞"},
+    {"JapanFortressShipEgg", u8"超级要塞核心"},
+    {"JapanSentinelVehicle", u8"钢铁浪人"},
+    {"JapanArcherInfantry", u8"弓箭少女"},
+    {"AlliedLegionnaireInfantry", u8"冰冻部队"},
+    {"AlliedArtilleryVehicle", u8"平定者"},
+    {"AlliedFutureTank", u8"未来坦克X-1"},
+    {"AlliedGunshipAircraft", u8"先锋武装战艇机"},
+};
+
 const char* lookup_zh_name(const char* type_id) {
   if (!type_id || !type_id[0]) return nullptr;
+  if (uprising_active()) {
+    for (const auto& unit : kUprisingUnits) {
+      if (_stricmp(type_id, unit.id) == 0) return unit.zh;
+    }
+  }
   ensure_unit_names_cs();
   EnterCriticalSection(&g_unit_names_cs);
   load_unit_names_unlocked();
@@ -1161,7 +1187,7 @@ bool mouse_world_pos(float out[3]) {
 
   CallJob job{};
   job.kind = CallJob::kCdecl;
-  job.fn = va_of(kFnGetMouseXyz);
+  job.fn = uprising_active() ? loaded_module() + (0x631730u - kModBase) : va_of(kFnGetMouseXyz);
   job.nargs = 4;
   job.args[0] = in_buf;
   job.args[1] = out_buf;
@@ -1179,10 +1205,6 @@ static uint32_t g_clone_seq = 0;
 
 bool clone_selected(bool as_mine, int copies, std::string* out_msg) {
   if (copies < 1) copies = 1;
-  if (uprising_active()) {
-    if (out_msg) *out_msg = u8"复制单位：起义时刻暂未适配";
-    return false;
-  }
   auto ents = selected_entities_stable();
   if (ents.empty()) {
     if (out_msg) *out_msg = u8"没读到选中单位（请先选中）";
@@ -1250,7 +1272,7 @@ bool clone_selected(bool as_mine, int copies, std::string* out_msg) {
       write_f32(pos_buf + 8, z);
       CallJob job{};
       job.kind = CallJob::kCdecl;
-      job.fn = va_of(kFnCreateUnit);
+      job.fn = game_address(kFnCreateUnit, 0x6510B0);
       job.nargs = 5;
       job.args[0] = 0;
       job.args[1] = unit_data;
@@ -1346,10 +1368,6 @@ bool apply_hp(const char* mode, const std::vector<uint32_t>* ents_in,
 }
 
 bool kill_selected(std::string* out_msg) {
-  if (uprising_active()) {
-    if (out_msg) *out_msg = u8"摧毁单位：起义时刻暂未适配";
-    return false;
-  }
   auto ents = selected_entities_stable();
   if (ents.empty()) {
     if (out_msg) *out_msg = u8"没读到选中单位（请先选中）";
@@ -1359,7 +1377,7 @@ bool kill_selected(std::string* out_msg) {
   for (uint32_t ent : ents) {
     CallJob job{};
     job.kind = CallJob::kThiscallDestroy;
-    job.fn = va_of(kFnDestroy);
+    job.fn = game_address(kFnDestroy, 0x823A90);
     job.thisptr = ent;
     if (run_job(job)) ++ok_n;
   }
@@ -1376,10 +1394,6 @@ bool kill_selected(std::string* out_msg) {
 }
 
 bool rank_up(std::string* out_msg) {
-  if (uprising_active()) {
-    if (out_msg) *out_msg = u8"单位晋升：起义时刻暂未适配";
-    return false;
-  }
   auto ents = selected_entities_stable();
   if (ents.empty()) {
     if (out_msg) *out_msg = u8"没读到选中单位（请先选中）";
@@ -1387,14 +1401,14 @@ bool rank_up(std::string* out_msg) {
   }
   int ok_cnt = 0, rose_cnt = 0;
   for (uint32_t ent : ents) {
-    uint32_t tracker = read_u32(ent + 0x3CC);
+    uint32_t tracker = read_u32(ent + ent_off(kEntXp, kEntXpEp1));
     if (!is_ptr(tracker)) continue;
     uint32_t prev = read_u32(tracker + 0x24);
     int rose = 0;
     for (int i = 0; i < 8; ++i) {
       CallJob job{};
       job.kind = CallJob::kCdecl;
-      job.fn = va_of(kFnAddXp);
+      job.fn = game_address(kFnAddXp, 0x51D7A0);
       job.nargs = 2;
       job.args[0] = ent;
       job.args[1] = 200000;
@@ -1424,10 +1438,6 @@ bool rank_up(std::string* out_msg) {
 }
 
 bool convert_selected(std::string* out_msg) {
-  if (uprising_active()) {
-    if (out_msg) *out_msg = u8"收编单位：起义时刻暂未适配";
-    return false;
-  }
   auto ents = selected_entities_stable();
   if (ents.empty()) {
     if (out_msg) *out_msg = u8"没读到选中单位（请先选中）";
@@ -1441,7 +1451,7 @@ bool convert_selected(std::string* out_msg) {
   int n = 0;
   const uint32_t owner_team = player_team_of(owner);
   for (uint32_t ent : ents) {
-    if (read_u32(ent + 0x418) == owner) continue;
+    if (ent_owner_of(ent) == owner) continue;
     if (assign_entity_to_player(ent, owner, owner_team)) ++n;
   }
   if (n == 0) {
@@ -1457,10 +1467,6 @@ bool convert_selected(std::string* out_msg) {
 }
 
 bool apply_damage_mult(std::string* out_msg) {
-  if (uprising_active()) {
-    if (out_msg) *out_msg = u8"伤害倍率：起义时刻暂未适配";
-    return false;
-  }
   auto ents = selected_entities_stable();
   if (ents.empty()) {
     if (out_msg) *out_msg = u8"没读到选中单位（请先选中）";
@@ -1468,11 +1474,11 @@ bool apply_damage_mult(std::string* out_msg) {
   }
   int n = 0;
   for (uint32_t ent : ents) {
-    uint32_t tracker = read_u32(ent + 0x3CC);
+    uint32_t tracker = read_u32(ent + ent_off(kEntXp, kEntXpEp1));
     if (!is_ptr(tracker)) continue;
     uint32_t sub = read_u32(tracker + 0x2C);
     if (!is_ptr(sub)) continue;
-    if (write_f32(sub + 0x08, 5.f)) ++n;
+    if (safe_write_f32(sub + 0x08, 5.f)) ++n;
   }
   if (n == 0) {
     if (out_msg) *out_msg = u8"无可用的星级加成组件";
@@ -2535,240 +2541,6 @@ const char* invincible_status_impl() {
 
 // Cached player-relative entity vector offsets (units + buildings often separate).
 // High bit set => vector lives on [player+0x40] + (off&~hi).
-constexpr int kMaxEntVecOffs = 8;
-static uint32_t g_ent_vec_offs[kMaxEntVecOffs] = {};
-static int g_ent_vec_off_count = 0;
-static uint32_t g_roster_local_id = 0;
-static uint32_t g_logic_list_off = 0;
-constexpr int kMaxLogicLists = 16;
-static uint32_t g_logic_offs[kMaxLogicLists] = {};
-static int g_logic_off_n = 0;
-static int g_logic_refresh = 0;
-
-static bool valid_ent_vector_range(uint32_t begin, uint32_t end, uint32_t* out_n) {
-  if (!is_ptr(begin) || !is_ptr(end) || end <= begin) return false;
-  const uint32_t bytes = end - begin;
-  if (bytes & 3u) return false;
-  const uint32_t n = bytes / 4u;
-  if (n < 1 || n > 65536) return false;
-  if (out_n) *out_n = n;
-  return true;
-}
-
-struct EntVecScore {
-  int score = 0;
-  int owners = 0;
-  int owned = 0;
-  uint32_t begin = 0;
-};
-
-// Score: owned-by-player matches, or multi-owner global lists.
-static EntVecScore score_entity_vector(uint32_t begin, uint32_t end, uint32_t player,
-                                       uint32_t player_id) {
-  EntVecScore r{};
-  uint32_t n = 0;
-  if (!valid_ent_vector_range(begin, end, &n)) return r;
-  r.begin = begin;
-  uint32_t seen_ow[12] = {};
-  int nown = 0;
-  int any = 0;
-  const uint32_t sample = n < 32 ? n : 32;
-  for (uint32_t i = 0; i < sample; ++i) {
-    uint32_t ent = 0;
-    if (!safe_read_u32(begin + i * 4u, &ent)) continue;
-    if (!looks_like_entity(ent)) continue;
-    ++any;
-    uint32_t ow = 0;
-    safe_read_u32(ent + ent_off(kEntOwner, kEntOwnerEp1), &ow);
-    if (is_ptr(ow) && nown < 12) {
-      bool dup = false;
-      for (int k = 0; k < nown; ++k) {
-        if (seen_ow[k] == ow) {
-          dup = true;
-          break;
-        }
-      }
-      if (!dup) seen_ow[nown++] = ow;
-    }
-    if (is_ptr(player) && entity_belongs_to(ent, player, player_id)) ++r.owned;
-  }
-  r.owners = nown;
-  if (r.owned > 0) r.score = r.owned * 10 + nown;
-  else if (nown >= 2 && any >= 4) r.score = any + nown * 3;
-  else if (any >= 6) r.score = any;
-  return r;
-}
-
-static void remember_ent_vec_off(uint32_t off) {
-  if (!off) return;
-  for (int i = 0; i < g_ent_vec_off_count; ++i) {
-    if (g_ent_vec_offs[i] == off) return;
-  }
-  if (g_ent_vec_off_count >= kMaxEntVecOffs) return;
-  g_ent_vec_offs[g_ent_vec_off_count++] = off;
-}
-
-// Collect up to kMaxEntVecOffs distinct high-scoring vectors (units + buildings).
-static int discover_entity_vector_offs_for(uint32_t player, uint32_t player_id,
-                                          uint32_t* out_offs, int max_out) {
-  if (!is_ptr(player) || !out_offs || max_out <= 0) return 0;
-
-  struct Cand {
-    uint32_t off = 0;
-    uint32_t begin = 0;
-    int score = 0;
-    int owned = 0;
-  };
-  Cand cands[32];
-  int nc = 0;
-
-  auto consider = [&](uint32_t off, uint32_t begin, uint32_t end) {
-    const EntVecScore sc = score_entity_vector(begin, end, player, player_id);
-    // Keep weaker owned lists too (building lists are often smaller than armies).
-    if (sc.score < 3 && sc.owned < 1) return;
-    if (sc.owned < 1 && sc.score < 8) return;
-    for (int i = 0; i < nc; ++i) {
-      if (cands[i].begin == begin) {
-        if (sc.score > cands[i].score) {
-          cands[i].off = off;
-          cands[i].score = sc.score;
-          cands[i].owned = sc.owned;
-        }
-        return;
-      }
-    }
-    if (nc >= 32) return;
-    cands[nc++] = Cand{off, begin, sc.score, sc.owned};
-  };
-
-  for (uint32_t off = 0x40; off <= 0x600; off += 4) {
-    uint32_t begin = 0, end = 0;
-    if (!safe_read_u32(player + off, &begin)) continue;
-    if (!safe_read_u32(player + off + 4, &end)) continue;
-    consider(off, begin, end);
-  }
-  uint32_t mid = 0;
-  if (safe_read_u32(player + 0x40, &mid) && is_ptr(mid)) {
-    for (uint32_t off = 0; off <= 0x200; off += 4) {
-      uint32_t begin = 0, end = 0;
-      if (!safe_read_u32(mid + off, &begin)) continue;
-      if (!safe_read_u32(mid + off + 4, &end)) continue;
-      consider(0x80000000u | off, begin, end);
-    }
-  }
-
-  std::sort(cands, cands + nc, [](const Cand& a, const Cand& b) {
-    if (a.score != b.score) return a.score > b.score;
-    return a.owned > b.owned;
-  });
-
-  int got = 0;
-  for (int i = 0; i < nc && got < max_out; ++i) {
-    out_offs[got++] = cands[i].off;
-  }
-  return got;
-}
-
-// Per-player cached vector offsets (avoid full scan every frame).
-struct PlayerVecCache {
-  uint32_t player = 0;
-  uint32_t offs[kMaxEntVecOffs] = {};
-  int count = 0;
-};
-static PlayerVecCache g_player_vec_cache[kMaxEconPlayers];
-static int g_player_vec_cache_n = 0;
-
-static int cached_offs_for_player(uint32_t player, uint32_t player_id, uint32_t* out_offs,
-                                  int max_out) {
-  if (!is_ptr(player) || !out_offs || max_out <= 0) return 0;
-  for (int i = 0; i < g_player_vec_cache_n; ++i) {
-    if (g_player_vec_cache[i].player == player && g_player_vec_cache[i].count > 0) {
-      int n = g_player_vec_cache[i].count;
-      if (n > max_out) n = max_out;
-      for (int k = 0; k < n; ++k) out_offs[k] = g_player_vec_cache[i].offs[k];
-      return n;
-    }
-  }
-  uint32_t found[kMaxEntVecOffs] = {};
-  const int nf = discover_entity_vector_offs_for(player, player_id, found, kMaxEntVecOffs);
-  if (nf <= 0) return 0;
-  if (g_player_vec_cache_n < kMaxEconPlayers) {
-    PlayerVecCache& c = g_player_vec_cache[g_player_vec_cache_n++];
-    c.player = player;
-    c.count = nf;
-    for (int k = 0; k < nf; ++k) c.offs[k] = found[k];
-  }
-  int n = nf;
-  if (n > max_out) n = max_out;
-  for (int k = 0; k < n; ++k) out_offs[k] = found[k];
-  return n;
-}
-
-static bool resolve_vector_off(uint32_t player, uint32_t off, uint32_t* begin,
-                               uint32_t* end) {
-  if (!is_ptr(player) || !begin || !end) return false;
-  uint32_t base = player;
-  uint32_t o = off;
-  if (o & 0x80000000u) {
-    if (!safe_read_u32(player + 0x40, &base) || !is_ptr(base)) return false;
-    o &= 0x7FFFFFFFu;
-  }
-  return safe_read_u32(base + o, begin) && safe_read_u32(base + o + 4, end) &&
-         valid_ent_vector_range(*begin, *end, nullptr);
-}
-
-static int collect_ents_from_vector(uint32_t begin, uint32_t end, uint32_t player,
-                                    uint32_t player_id, uint32_t* out, int max_out,
-                                    bool require_owner) {
-  uint32_t n = 0;
-  if (!valid_ent_vector_range(begin, end, &n) || !out || max_out <= 0) return 0;
-  int got = 0;
-  for (uint32_t i = 0; i < n && got < max_out; ++i) {
-    uint32_t ent = 0;
-    if (!safe_read_u32(begin + i * 4u, &ent)) continue;
-    if (!looks_like_entity(ent) || !entity_alive(ent)) continue;
-    if (require_owner && !entity_belongs_to(ent, player, player_id)) continue;
-    out[got++] = ent;
-  }
-  return got;
-}
-
-// Sticky roster per player: dampens incomplete scans (esp. when armies grow).
-// - new type / count up → apply immediately, append at end
-// - count down / missing → keep previous until several consecutive lows
-// - incomplete *category* (units vs buildings scanned separately) → never drop
-constexpr int kRosterHoldPolls = 2;     // one extra poll, then accept the new count
-constexpr int kRosterEggHoldPolls = 1;  // cores unpack on the next poll
-
-struct RosterStickySlot {
-  char key[96] = {};
-  char name[64] = {};
-  bool building = false;
-  int shown = 0;
-  int last_raw = 0;
-  int low_streak = 0;
-};
-
-struct RosterOrderCache {
-  uint32_t player = 0;
-  uint32_t player_id = 0;
-  int count = 0;
-  int last_raw_units = 0;
-  int last_raw_bld = 0;
-  int unit_miss = 0;
-  int bld_miss = 0;
-  RosterStickySlot slots[kMaxRosterTypes] = {};
-};
-static RosterOrderCache g_roster_order[kMaxEconPlayers];
-static int g_roster_order_n = 0;
-
-struct EntIdent {
-  char key[96] = {};
-  char disp[64] = {};
-  bool building = false;
-};
-static std::map<uint32_t, EntIdent> g_ent_ident;
-
 // Stable TypeId per template pointer (resolver can otherwise jitter).
 static std::map<uint32_t, std::string> g_tpl_type_cache;
 static CRITICAL_SECTION g_tpl_cs;
@@ -2784,31 +2556,13 @@ static void ensure_tpl_cs() {
   while (g_tpl_cs_state != 2) Sleep(0);
 }
 
-struct LiveEnt {
-  uint32_t owner = 0;
-  uint32_t pending_owner = 0;
-  uint32_t unit_data = 0;  // ThingTemplate*; detect unpack / morph
-  int pending_hits = 0;
-  int seen_gen = 0;   // last object-list scan that still contained this ent
-  int dead_streak = 0;  // consecutive polls with HP≈0
-  char key[96] = {};
-  char name[64] = {};
-  bool building = false;
-};
-static std::map<uint32_t, LiveEnt> g_live;
-// Fixed queues so Create/Spawn/Destroy never allocate on the game thread.
-// A save load allocates tens of thousands of objects; a std::vector growth
-// there can exhaust the 32-bit heap and the game then crashes on a null alloc.
+static std::unordered_set<uint32_t> g_live;
 constexpr int kLiveQueueCap = 8192;
-static uint32_t g_add_q[kLiveQueueCap] = {};
-static uint32_t g_add_hint[kLiveQueueCap] = {};
-static int g_add_n = 0;
 static uint32_t g_forget_q[kLiveQueueCap] = {};
 static int g_forget_n = 0;
 static CRITICAL_SECTION g_live_cs;
 static bool g_live_cs_ready = false;
 static bool g_live_seeded = false;
-static int g_live_scan_tick = 0;
 
 // 真无敌兜底用：从 g_live 里挑出属于本地玩家的存活单位。
 int own_entities_snapshot(uint32_t* out, int max_out) {
@@ -2819,7 +2573,7 @@ int own_entities_snapshot(uint32_t* out, int max_out) {
   if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
   for (const auto& kv : g_live) {
     if (n >= max_out) break;
-    const uint32_t ent = kv.first;
+    const uint32_t ent = kv;
     if (!looks_like_entity(ent) || !entity_alive(ent)) continue;
     if (!entity_belongs_to(ent, me, 0)) continue;
     out[n++] = ent;
@@ -2851,7 +2605,7 @@ static bool is_module_ptr(uint32_t v) {
 uint32_t ent_team_of(uint32_t ent) {
   if (!is_ptr(ent)) return 0;
   uint32_t t = 0;
-  if (!safe_read_u32(ent + kEntTeam, &t) || !is_ptr(t)) return 0;
+  if (!safe_read_u32(ent + ent_off(kEntTeam, 0x424), &t) || !is_ptr(t)) return 0;
   return t;
 }
 
@@ -2868,13 +2622,22 @@ bool team_owned_by(uint32_t team, uint32_t player) {
 // 找出该玩家在引擎里的 Team：先看地图上属于他的单位挂的 Team，再从玩家对象
 // 里扫一遍指针。找不到返回 0（调用方退回「只写 +0x418」的旧行为）。
 uint32_t player_team_of(uint32_t player) {
-  if (!is_ptr(player) || uprising_active()) return 0;
+  if (!is_ptr(player)) return 0;
+
+  if (uprising_active()) {
+    // EP1 Player::getDefaultTeam (0x888BE0) uses these two team slots.
+    uint32_t team = 0, campaign = 0;
+    if (safe_read_u32(player + 0xAC, &team) && team_owned_by(team, player)) return team;
+    if (safe_read_u32(player + 0x8C, &campaign) && is_ptr(campaign) &&
+        safe_read_u32(campaign + 0x10, &team) && team_owned_by(team, player)) return team;
+    return 0;
+  }
 
   std::vector<uint32_t> all;
   if (g_live_cs_ready) {
     EnterCriticalSection(&g_live_cs);
     all.reserve(g_live.size());
-    for (const auto& kv : g_live) all.push_back(kv.first);
+    all.assign(g_live.begin(), g_live.end());
     LeaveCriticalSection(&g_live_cs);
   }
   for (uint32_t ent : all) {
@@ -2895,8 +2658,8 @@ uint32_t player_team_of(uint32_t player) {
 // 调引擎的 setTeam：__thiscall(this=ent, team, 0)。放到子线程里跑，避免
 // 在渲染线程里直接改游戏逻辑链表；调用前后各读一次 +0x418 判断是否真的生效。
 bool engine_set_team(uint32_t ent, uint32_t team) {
-  const uint32_t fn = va_of(kFnSetTeam);
-  if (!fn || !is_ptr(ent) || !is_ptr(team) || uprising_active()) return false;
+  const uint32_t fn = game_address(kFnSetTeam, 0x7E2060);
+  if (!fn || !is_ptr(ent) || !is_ptr(team)) return false;
   CallJob job{};
   job.kind = CallJob::kThiscallArgs;
   job.fn = fn;
@@ -2912,80 +2675,21 @@ static bool assign_entity_to_player(uint32_t ent, uint32_t player, uint32_t team
   if (!is_ptr(ent) || !is_ptr(player)) return false;
   const uint32_t off = ent_off(kEntOwner, kEntOwnerEp1);
   if (team && engine_set_team(ent, team) && read_u32(ent + off) == player) return true;
+  if (uprising_active()) return false;
   // 兜底：引擎调用没成立时，把 Team 和 Player 一起写上（不要只写 +0x418）。
   if (team && is_ptr(team)) {
-    write_u32(ent + kEntTeam, team);
+    write_u32(ent + ent_off(kEntTeam, 0x424), team);
     write_u32(ent + off, player);
     if (read_u32(ent + off) == player) return true;
   }
   return write_u32(ent + off, player);
 }
 
-static int g_live_scan_gen = 0;
-static bool g_roster_active = false;  // UI wants live roster (stats open)
-// Mid-match open seed (amortized — NOT a 200ms sync burst on Present):
-// 1) one cheap player-list walk that only enqueues unknown ents
-// 2) Present drains ~12 catalog resolves per frame
-// 3) board fills over ~1s without hitching. A sync 2048-resolve pass was
-// measured at ~170ms/poll with 6800 budget misses and never finished.
-static bool g_roster_seed_burst = false;
-static bool g_seed_walk_done = false;     // at least one enqueue walk finished
-static bool g_seed_queue_overflow = false;
-static std::unordered_set<uint32_t> g_live_drop;  // ents that are not roster units
-static std::unordered_map<uint32_t, uint8_t> g_live_retries;  // kRetry storms → drop
-// After a match change or save load, keep rescanning. A long battle's object
-// list is rebuilt in one burst and is easy to sample before it is complete.
-static DWORD g_rescan_began = 0;
-static DWORD g_roster_rescan_until = 0;
-static DWORD g_roster_next_scan = 0;
-static DWORD g_roster_next_light = 0;
-static DWORD g_roster_next_rediscover = 0;
-static int g_rescan_last_n = -1;
-static int g_rescan_stable = 0;
-static void queue_live_add(uint32_t ent, uint32_t hint) {
-  if (!is_ptr(ent) || !g_live_cs_ready) return;
-  EnterCriticalSection(&g_live_cs);
-  if (g_live_drop.find(ent) != g_live_drop.end()) {
-    LeaveCriticalSection(&g_live_cs);
-    return;
-  }
-  // Already tracked with a TypeId — nothing to classify.
-  auto known = g_live.find(ent);
-  if (known != g_live.end() && known->second.key[0]) {
-    LeaveCriticalSection(&g_live_cs);
-    return;
-  }
-  // Dedup against the pending queue (open-panel seed can rewalk).
-  for (int i = 0; i < g_add_n; ++i) {
-    if (g_add_q[i] == ent) {
-      if (is_ptr(hint) && !is_ptr(g_add_hint[i])) g_add_hint[i] = hint;
-      LeaveCriticalSection(&g_live_cs);
-      return;
-    }
-  }
-  if (g_add_n < kLiveQueueCap) {
-    g_add_q[g_add_n] = ent;
-    g_add_hint[g_add_n] = hint;
-    ++g_add_n;
-  } else {
-    g_seed_queue_overflow = true;
-  }
-  LeaveCriticalSection(&g_live_cs);
-}
+static bool g_roster_active = false;
 
 static void queue_live_forget(uint32_t ent) {
   if (!is_ptr(ent) || !g_live_cs_ready) return;
   EnterCriticalSection(&g_live_cs);
-  for (int i = 0; i < g_add_n;) {
-    if (g_add_q[i] != ent) {
-      ++i;
-      continue;
-    }
-    const int last = g_add_n - 1;
-    g_add_q[i] = g_add_q[last];
-    g_add_hint[i] = g_add_hint[last];
-    g_add_n = last;
-  }
   if (g_forget_n < kLiveQueueCap) g_forget_q[g_forget_n++] = ent;
   LeaveCriticalSection(&g_live_cs);
 }
@@ -3013,94 +2717,30 @@ static int g_seen_n = 0;
 static void clear_live_ents() {
   if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
   g_live.clear();
-  g_live_drop.clear();
-  g_live_retries.clear();
-  g_add_n = 0;
   g_forget_n = 0;
   g_live_seeded = false;
-  g_live_scan_tick = 0;
-  g_live_scan_gen = 0;
-  g_roster_seed_burst = false;
-  g_seed_walk_done = false;
-  g_seed_queue_overflow = false;
-  g_rescan_began = GetTickCount();
-  // Soft rescan window: light scans after 4s, settle by ~6–8s. Avoid the old
-  // pattern of rediscovering every 600ms with full catalog walks.
-  g_roster_rescan_until = g_rescan_began + 8000;
-  g_roster_next_scan = 0;
-  g_roster_next_light = 0;
-  g_roster_next_rediscover = 0;
-  g_rescan_last_n = -1;
-  g_rescan_stable = 0;
   if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
 }
 
 static void clear_seat_diag();
 
 static void clear_roster_caches() {
-  g_ent_vec_off_count = 0;
-  g_player_vec_cache_n = 0;
-  g_roster_order_n = 0;
-  g_roster_local_id = 0;
-  g_logic_list_off = 0;
-  g_logic_off_n = 0;
-  g_logic_refresh = 0;
-  // Keep g_tpl_type_cache across battles — ThingTemplate TypeIds are stable for
-  // the process lifetime. Clearing it on every new match forces thousands of
-  // catalog walks during the spawn storm and hitch Present for seconds.
-  g_ent_ident.clear();
   g_fac_cache_n = 0;
   g_seen_n = 0;
   std::memset(g_fac_cache, 0, sizeof(g_fac_cache));
   std::memset(g_seen, 0, sizeof(g_seen));
-  std::memset(g_ent_vec_offs, 0, sizeof(g_ent_vec_offs));
-  std::memset(g_player_vec_cache, 0, sizeof(g_player_vec_cache));
-  std::memset(g_roster_order, 0, sizeof(g_roster_order));
   clear_seat_diag();
   clear_live_ents();
-}
-
-// True for the first seconds after a match load / battle reset. Spawn hooks
-// and rediscover must stay cheap or the game freezes on Present.
-static bool roster_early_load() {
-  const DWORD now = GetTickCount();
-  if (g_rescan_began == 0) return false;
-  const int since = (int)(now - g_rescan_began);
-  if (since < 0 || since >= 5000) return false;
-  return !g_live_seeded || (int)(g_roster_rescan_until - now) > 0;
-}
-
-static RosterOrderCache* roster_order_for(uint32_t player, uint32_t player_id) {
-  if (!is_ptr(player)) return nullptr;
-  for (int i = 0; i < g_roster_order_n; ++i) {
-    if (g_roster_order[i].player == player) {
-      g_roster_order[i].player_id = player_id;
-      return &g_roster_order[i];
-    }
-  }
-  if (g_roster_order_n >= kMaxEconPlayers) return nullptr;
-  RosterOrderCache& c = g_roster_order[g_roster_order_n++];
-  c = RosterOrderCache{};
-  c.player = player;
-  c.player_id = player_id;
-  return &c;
 }
 
 static bool roster_key_unstable(const char* key) {
   return key && (std::strncmp(key, "sig_", 4) == 0 || std::strncmp(key, "tpl_", 4) == 0);
 }
 
-static bool roster_type_live(const char* key, const char* name) {
-  // Japan *Egg cores and finished buildings must drop as soon as they unpack / finish.
-  if (key && std::strstr(key, "Egg")) return true;
-  if (name && std::strstr(name, u8"核心")) return true;
-  return false;
-}
-
 static int faction_of_key(const char* key);
 
 static void add_roster_count(PlayerEconomy* pe, const char* key, const char* disp,
-                             bool building) {
+                             bool building, int count = 1) {
   if (!pe || !key || !key[0] || !disp || !disp[0]) return;
   // Prefer merging by display name so TypeId jitter doesn't split one unit type.
   for (int i = 0; i < pe->roster_count; ++i) {
@@ -3112,7 +2752,7 @@ static void add_roster_count(PlayerEconomy* pe, const char* key, const char* dis
         same_fac && pe->roster[i].name[0] && disp[0] &&
         std::strcmp(pe->roster[i].name, disp) == 0 && pe->roster[i].is_building == building;
     if (!key_hit && !name_hit) continue;
-    pe->roster[i].count++;
+    pe->roster[i].count += count;
     if (key_hit) {
       if (!pe->roster[i].name[0]) {
         std::snprintf(pe->roster[i].name, sizeof(pe->roster[i].name), "%s", disp);
@@ -3129,7 +2769,7 @@ static void add_roster_count(PlayerEconomy* pe, const char* key, const char* dis
   RosterType& t = pe->roster[pe->roster_count++];
   std::snprintf(t.key, sizeof(t.key), "%s", key);
   std::snprintf(t.name, sizeof(t.name), "%s", disp);
-  t.count = 1;
+  t.count = count;
   t.is_building = building;
 }
 
@@ -3147,150 +2787,6 @@ static void build_roster_text(PlayerEconomy* pe) {
   size_t used = 0;
   for (int i = 0; i < pe->roster_count; ++i) {
     if (pe->roster[i].count <= 0) continue;
-    char piece[80];
-    std::snprintf(piece, sizeof(piece), "%s%s %d", (used ? "  " : ""),
-                  pe->roster[i].name, pe->roster[i].count);
-    const size_t plen = std::strlen(piece);
-    if (used + plen + 1 >= sizeof(pe->roster_text)) break;
-    std::memcpy(pe->roster_text + used, piece, plen + 1);
-    used += plen;
-  }
-}
-
-static void build_roster_text_unused_sticky(PlayerEconomy* pe) {
-  if (!pe) return;
-  pe->roster_text[0] = 0;
-
-  RosterOrderCache* ord = roster_order_for(pe->player, pe->player_id);
-  if (ord) {
-    int raw_units = 0, raw_bld = 0;
-    for (int j = 0; j < pe->roster_count; ++j) {
-      if (pe->roster[j].count <= 0) continue;
-      if (pe->roster[j].is_building) raw_bld += pe->roster[j].count;
-      else raw_units += pe->roster[j].count;
-    }
-    int shown_units = 0, shown_bld = 0;
-    for (int i = 0; i < ord->count; ++i) {
-      if (ord->slots[i].shown <= 0) continue;
-      if (ord->slots[i].building) shown_bld += ord->slots[i].shown;
-      else shown_units += ord->slots[i].shown;
-    }
-
-    if (raw_units <= 0 && shown_units >= 2) ord->unit_miss++;
-    else ord->unit_miss = 0;
-    if (raw_bld <= 0 && shown_bld >= 2) ord->bld_miss++;
-    else ord->bld_miss = 0;
-    // Swallow a single empty scan. The next one is a real wipe and updates.
-    const bool hole_units = (ord->unit_miss == 1);
-    const bool hole_bld = (ord->bld_miss == 1);
-    if (raw_units > 0) ord->last_raw_units = raw_units;
-    if (raw_bld > 0) ord->last_raw_bld = raw_bld;
-
-    bool seen[kMaxRosterTypes] = {};
-
-    for (int j = 0; j < pe->roster_count; ++j) {
-      const RosterType& raw = pe->roster[j];
-      if (raw.count <= 0 || !raw.key[0]) continue;
-
-      int idx = -1;
-      for (int i = 0; i < ord->count; ++i) {
-        if (std::strcmp(ord->slots[i].key, raw.key) == 0) {
-          idx = i;
-          break;
-        }
-      }
-      if (idx < 0 && raw.name[0]) {
-        for (int i = 0; i < ord->count; ++i) {
-          if (ord->slots[i].name[0] &&
-              std::strcmp(ord->slots[i].name, raw.name) == 0 &&
-              ord->slots[i].building == raw.is_building) {
-            idx = i;
-            break;
-          }
-        }
-      }
-      if (idx < 0) {
-        if (ord->count >= kMaxRosterTypes) continue;
-        idx = ord->count++;
-        RosterStickySlot& s = ord->slots[idx];
-        s = RosterStickySlot{};
-        std::snprintf(s.key, sizeof(s.key), "%s", raw.key);
-        std::snprintf(s.name, sizeof(s.name), "%s", raw.name);
-        s.building = raw.is_building;
-        s.shown = raw.count;
-        s.last_raw = raw.count;
-        s.low_streak = 0;
-        seen[idx] = true;
-        continue;
-      }
-
-      seen[idx] = true;
-      RosterStickySlot& s = ord->slots[idx];
-      if (raw.name[0]) {
-        std::snprintf(s.name, sizeof(s.name), "%s", raw.name);
-      }
-      if (roster_key_unstable(s.key) && !roster_key_unstable(raw.key)) {
-        std::snprintf(s.key, sizeof(s.key), "%s", raw.key);
-      }
-      // Do not flip unit↔building — that makes the two sections flash.
-      s.last_raw = raw.count;
-      const bool hole = s.building ? hole_bld : hole_units;
-      if (raw.count >= s.shown) {
-        s.shown = raw.count;
-        s.low_streak = 0;
-      } else if (!hole) {
-        s.low_streak++;
-        const int hold = roster_type_live(s.key, s.name) ? kRosterEggHoldPolls
-                                                         : kRosterHoldPolls;
-        if (s.low_streak >= hold) {
-          s.shown = raw.count;
-          s.low_streak = 0;
-        }
-      }
-    }
-
-    for (int i = 0; i < ord->count;) {
-      if (seen[i]) {
-        ++i;
-        continue;
-      }
-      RosterStickySlot& s = ord->slots[i];
-      if (s.building ? hole_bld : hole_units) {
-        ++i;
-        continue;
-      }
-      s.low_streak++;
-      const int hold = roster_type_live(s.key, s.name) ? kRosterEggHoldPolls
-                                                       : kRosterHoldPolls;
-      if (s.low_streak < hold) {
-        ++i;
-        continue;
-      }
-      for (int k = i; k + 1 < ord->count; ++k) {
-        ord->slots[k] = ord->slots[k + 1];
-        seen[k] = seen[k + 1];
-      }
-      --ord->count;
-    }
-
-    pe->unit_total = 0;
-    pe->building_total = 0;
-    pe->roster_count = 0;
-    for (int i = 0; i < ord->count && pe->roster_count < kMaxRosterTypes; ++i) {
-      const RosterStickySlot& s = ord->slots[i];
-      if (s.shown <= 0 || !s.key[0]) continue;
-      RosterType& t = pe->roster[pe->roster_count++];
-      std::snprintf(t.key, sizeof(t.key), "%s", s.key);
-      std::snprintf(t.name, sizeof(t.name), "%s", s.name[0] ? s.name : s.key);
-      t.count = s.shown;
-      t.is_building = s.building;
-      if (s.building) pe->building_total += s.shown;
-      else pe->unit_total += s.shown;
-    }
-  }
-
-  size_t used = 0;
-  for (int i = 0; i < pe->roster_count; ++i) {
     char piece[80];
     std::snprintf(piece, sizeof(piece), "%s%s %d", (used ? "  " : ""),
                   pe->roster[i].name, pe->roster[i].count);
@@ -3466,72 +2962,6 @@ static int seat_for_owner(const MatchEconomy* out, uint32_t owner) {
   return -1;
 }
 
-static bool entity_catalog_for_roster(uint32_t ent, const MatchEconomy* out, int* seat,
-                                      char* type_id, size_t type_len) {
-  if (seat) *seat = -1;
-  if (!looks_like_entity(ent)) return false;
-  uint32_t ow = 0;
-  if (!safe_read_u32(ent + ent_off(kEntOwner, kEntOwnerEp1), &ow)) return false;
-  const int s = seat_for_owner(out, ow);
-  if (s < 0) return false;
-  uint32_t unit_data = 0;
-  if (!safe_read_u32(ent + 4, &unit_data) || !is_ptr(unit_data)) return false;
-  // Never trigger a faction walk here: this runs per entity while tallying.
-  const int owner_fac = cached_faction_of(ow);
-  if (!resolve_primary_catalog_id(unit_data, type_id, type_len, owner_fac)) return false;
-  if (seat) *seat = s;
-  return true;
-}
-
-// Cheap list scoring for rediscover — ownership only, no TypeId catalog walks.
-static int score_owned_vector(uint32_t begin, uint32_t end, const MatchEconomy* out) {
-  uint32_t n = 0;
-  if (!out || !valid_ent_vector_range(begin, end, &n)) return 0;
-  int owned = 0;
-  const uint32_t sample = n < 24 ? n : 24;
-  for (uint32_t i = 0; i < sample; ++i) {
-    const uint32_t idx = n <= sample ? i : (i * n / sample);
-    uint32_t ent = 0;
-    if (!safe_read_u32(begin + idx * 4u, &ent) || !is_ptr(ent)) continue;
-    uint32_t ow = 0;
-    if (!safe_read_u32(ent + ent_off(kEntOwner, kEntOwnerEp1), &ow) || !is_ptr(ow)) continue;
-    if (seat_for_owner(out, ow) >= 0) ++owned;
-  }
-  if (sample == 0 || owned == 0) return 0;
-  return owned * (int)((n + sample - 1) / sample);
-}
-
-static int tally_catalog_vector(uint32_t begin, uint32_t end, MatchEconomy* out) {
-  uint32_t n = 0;
-  if (!out || !valid_ent_vector_range(begin, end, &n)) return 0;
-  int catalog = 0;
-  for (uint32_t i = 0; i < n; ++i) {
-    uint32_t ent = 0;
-    if (!safe_read_u32(begin + i * 4u, &ent)) continue;
-    char type_id[96] = {};
-    int seat = -1;
-    if (!entity_catalog_for_roster(ent, out, &seat, type_id, sizeof(type_id))) continue;
-    const char* zh = lookup_zh_name(type_id);
-    if (!zh || !zh[0] || seat < 0) continue;
-    add_roster_count(&out->players[seat], type_id, zh, type_id_is_building(type_id));
-    ++catalog;
-  }
-  return catalog;
-}
-
-static void tally_entity_into_player(PlayerEconomy* pe, uint32_t ent) {
-  if (!pe || !is_ptr(ent)) return;
-  char type_id[96] = {};
-  int seat = -1;
-  MatchEconomy fake{};
-  fake.player_count = 1;
-  fake.players[0].player = pe->player;
-  if (!entity_catalog_for_roster(ent, &fake, &seat, type_id, sizeof(type_id))) return;
-  const char* zh = lookup_zh_name(type_id);
-  if (!zh || !zh[0]) return;
-  add_roster_count(pe, type_id, zh, type_id_is_building(type_id));
-}
-
 // In-place money/power only — used by the stats panel at ~10Hz.
 static bool refresh_match_resources_impl(MatchEconomy* inout) {
   if (!inout || !inout->valid || inout->player_count <= 0) return false;
@@ -3652,395 +3082,7 @@ static void fill_player_economy_basic(PlayerEconomy* pe, uint32_t player,
 }
 
 // kOk: recorded. kRetry: object exists but owner is not written yet. kDrop: not a roster unit.
-enum class LiveNote { kOk, kRetry, kDrop };
-
-// Cap expensive catalog resolves per Present / stats poll. Mass production
-// otherwise stalls the render thread classifying hundreds of new templates.
-static int g_catalog_budget = 0;
-
-static bool key_is_nano_egg(const char* key);
-static int detect_faction_from_player(uint32_t player);
-static int detect_faction(const PlayerEconomy& pe);
-
-static LiveNote note_live_ent(uint32_t ent, uint32_t owner_hint) {
-  if (!is_ptr(ent)) return LiveNote::kDrop;
-  if (!entity_alive(ent)) return LiveNote::kDrop;
-
-  uint32_t unit_data = 0;
-  if (!safe_read_u32(ent + 4, &unit_data) || !is_ptr(unit_data)) return LiveNote::kRetry;
-  uint32_t ow = 0;
-  safe_read_u32(ent + ent_off(kEntOwner, kEntOwnerEp1), &ow);
-  // Player object-list membership is authoritative when +0x418 is still 0
-  // (common right after Spawn). Prefer a live owner field when present.
-  if (!is_ptr(ow)) ow = owner_hint;
-
-  // Fast path: already tracked with same template — skip catalog walks.
-  // Still refresh owner, and force re-resolve for pack-cores / template morphs.
-  // Cross-faction TypeId ghosts are dropped in publish_live_roster (seat vs key).
-  if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-  auto known = g_live.find(ent);
-  if (known != g_live.end() && known->second.key[0] &&
-      known->second.unit_data == unit_data && !key_is_nano_egg(known->second.key)) {
-    if (is_ptr(ow)) known->second.owner = ow;
-    else if (is_ptr(owner_hint)) known->second.owner = owner_hint;
-    known->second.seen_gen = g_live_scan_gen;
-    known->second.dead_streak = 0;
-    if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-    return LiveNote::kOk;
-  }
-  if (g_live_cs_ready) {
-    if (g_live_drop.find(ent) != g_live_drop.end()) {
-      LeaveCriticalSection(&g_live_cs);
-      return LiveNote::kDrop;
-    }
-    LeaveCriticalSection(&g_live_cs);
-  }
-
-  if (g_catalog_budget <= 0) return LiveNote::kRetry;
-  --g_catalog_budget;
-
-  const int owner_fac = is_ptr(ow) ? cached_faction_of(ow) : 0;
-  char type_id[96] = {};
-  if (!resolve_primary_catalog_id(unit_data, type_id, sizeof(type_id), owner_fac)) {
-    if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-    g_live_drop.insert(ent);
-    if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-    return LiveNote::kDrop;
-  }
-  const char* zh = lookup_zh_name(type_id);
-  if (!zh || !zh[0]) {
-    if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-    g_live_drop.insert(ent);
-    if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-    return LiveNote::kDrop;
-  }
-  if (!is_ptr(ow)) return LiveNote::kRetry;
-  if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-  auto it = g_live.find(ent);
-  if (it == g_live.end()) {
-    LiveEnt rec{};
-    rec.owner = ow;
-    rec.unit_data = unit_data;
-    rec.seen_gen = g_live_scan_gen;
-    rec.dead_streak = 0;
-    std::snprintf(rec.key, sizeof(rec.key), "%s", type_id);
-    std::snprintf(rec.name, sizeof(rec.name), "%s", zh);
-    rec.building = type_id_is_building(type_id);
-    g_live.emplace(ent, rec);
-  } else {
-    it->second.owner = ow;
-    it->second.unit_data = unit_data;
-    std::snprintf(it->second.key, sizeof(it->second.key), "%s", type_id);
-    std::snprintf(it->second.name, sizeof(it->second.name), "%s", zh);
-    it->second.building = type_id_is_building(type_id);
-    it->second.seen_gen = g_live_scan_gen;
-    it->second.dead_streak = 0;
-  }
-  if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-  return LiveNote::kOk;
-}
-
-// Light object-list walk: bump known ents; enqueue unknowns for Present to
-// classify. Never call resolve_primary_catalog_id here — that is what made
-// open-panel seed hitch Present for ~170ms.
-// list_owner: Player* when walking that player's vectors (hint for new notes).
-static void touch_or_note_live(uint32_t ent, uint32_t list_owner = 0) {
-  if (!is_ptr(ent) || !entity_alive(ent)) return;
-  if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-  if (g_live_drop.find(ent) != g_live_drop.end()) {
-    if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-    return;
-  }
-  auto it = g_live.find(ent);
-  if (it != g_live.end() && it->second.key[0]) {
-    it->second.seen_gen = g_live_scan_gen;
-    it->second.dead_streak = 0;
-    // Only adopt list ownership when the entity owner field agrees (or is
-    // still unset). Shared/global lists must not reassign every seat's army.
-    if (is_ptr(list_owner)) {
-      uint32_t ow = 0;
-      const bool got =
-          safe_read_u32(ent + ent_off(kEntOwner, kEntOwnerEp1), &ow) && is_ptr(ow);
-      if (!got || ow == list_owner) it->second.owner = list_owner;
-      else it->second.owner = ow;
-    }
-    if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-    return;
-  }
-  if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-  queue_live_add(ent, list_owner);
-}
-
-// GameLogic global lists are noisy (projectiles, helpers). Only refresh
-// already-tracked ents; new classification comes from player lists / hooks.
-static void touch_live_only(uint32_t ent) {
-  if (!is_ptr(ent) || !entity_alive(ent)) return;
-  if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-  auto it = g_live.find(ent);
-  if (it != g_live.end() && it->second.key[0]) {
-    it->second.seen_gen = g_live_scan_gen;
-    it->second.dead_streak = 0;
-  }
-  if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-}
-
-static void forget_live_ent(uint32_t ent) {
-  if (!is_ptr(ent)) return;
-  if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-  g_live.erase(ent);
-  if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-}
-
-static bool key_is_nano_egg(const char* key) {
-  if (!key || !key[0]) return false;
-  for (const char* p = key; p[2]; ++p) {
-    const unsigned char a = (unsigned char)p[0];
-    const unsigned char b = (unsigned char)p[1];
-    const unsigned char c = (unsigned char)p[2];
-    if ((a == 'E' || a == 'e') && (b == 'G' || b == 'g') && (c == 'G' || c == 'g')) return true;
-  }
-  return false;
-}
-
-// An unpacked nanocore keeps the egg id until its template is replaced. Re-read
-// it here, and drop the core once it is dead so the finished weapon is the row.
-static void refresh_core_identity(uint32_t ent, LiveEnt* rec) {
-  if (!rec || !key_is_nano_egg(rec->key)) return;
-  uint32_t unit_data = 0;
-  if (!safe_read_u32(ent + 4, &unit_data) || !is_ptr(unit_data)) return;
-  // Template pointer changed → clear stale TypeId cache for the old blob.
-  if (rec->unit_data && rec->unit_data != unit_data && g_tpl_cs_state == 2) {
-    EnterCriticalSection(&g_tpl_cs);
-    g_tpl_type_cache.erase(rec->unit_data);
-    LeaveCriticalSection(&g_tpl_cs);
-  }
-  rec->unit_data = unit_data;
-  const int owner_fac = is_ptr(rec->owner) ? cached_faction_of(rec->owner) : 0;
-  char type_id[96] = {};
-  if (!resolve_primary_catalog_id(unit_data, type_id, sizeof(type_id), owner_fac)) return;
-  if (std::strcmp(rec->key, type_id) == 0) return;
-  const char* zh = lookup_zh_name(type_id);
-  if (!zh || !zh[0]) return;
-  std::snprintf(rec->key, sizeof(rec->key), "%s", type_id);
-  std::snprintf(rec->name, sizeof(rec->name), "%s", zh);
-  rec->building = type_id_is_building(type_id);
-}
-
-// Drain a slice of Create/Destroy queues. Returns true if work remains.
-static bool drain_live_queues(int max_add, int max_forget) {
-  if (max_add < 0) max_add = 0;
-  if (max_forget < 0) max_forget = 0;
-  uint32_t adds[64];
-  uint32_t hints[64];
-  uint32_t forgets[64];
-  int nadd = 0, nforget = 0;
-  if (max_add > 64) max_add = 64;
-  if (max_forget > 64) max_forget = 64;
-  if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-  nadd = g_add_n < max_add ? g_add_n : max_add;
-  for (int i = 0; i < nadd; ++i) {
-    adds[i] = g_add_q[i];
-    hints[i] = g_add_hint[i];
-  }
-  if (nadd < g_add_n) {
-    const int rest = g_add_n - nadd;
-    std::memmove(g_add_q, g_add_q + nadd, (size_t)rest * sizeof(g_add_q[0]));
-    std::memmove(g_add_hint, g_add_hint + nadd, (size_t)rest * sizeof(g_add_hint[0]));
-    g_add_n = rest;
-  } else {
-    g_add_n = 0;
-  }
-  nforget = g_forget_n < max_forget ? g_forget_n : max_forget;
-  for (int i = 0; i < nforget; ++i) forgets[i] = g_forget_q[i];
-  if (nforget < g_forget_n) {
-    const int rest = g_forget_n - nforget;
-    std::memmove(g_forget_q, g_forget_q + nforget, (size_t)rest * sizeof(g_forget_q[0]));
-    g_forget_n = rest;
-  } else {
-    g_forget_n = 0;
-  }
-  const bool more = (g_add_n > 0 || g_forget_n > 0);
-  if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-  for (int i = 0; i < nforget; ++i) forget_live_ent(forgets[i]);
-  for (int i = 0; i < nadd; ++i) {
-    const LiveNote note = note_live_ent(adds[i], hints[i]);
-    if (note == LiveNote::kOk) {
-      g_live_retries.erase(adds[i]);
-      continue;
-    }
-    if (note == LiveNote::kDrop) {
-      g_live_retries.erase(adds[i]);
-      continue;
-    }
-    // kRetry: a few chances (owner/template still writing), then drop so a
-    // 7000-entry junk vector cannot spin forever and keep the seed pending.
-    uint8_t& tries = g_live_retries[adds[i]];
-    if (tries < 4) {
-      ++tries;
-      queue_live_add(adds[i], hints[i]);
-    } else {
-      if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-      g_live_drop.insert(adds[i]);
-      if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-      g_live_retries.erase(adds[i]);
-    }
-  }
-  return more;
-}
-
-static void publish_live_roster(MatchEconomy* out) {
-  if (!out) return;
-  // Classification is amortized on Present (roster_tick). The economy poll
-  // only forgets / does a tiny drain so it never hitchs the render thread.
-  if (roster_early_load()) {
-    if (g_catalog_budget < 2) g_catalog_budget = 2;
-    drain_live_queues(1, 16);
-  } else {
-    if (g_catalog_budget < 4) g_catalog_budget = 4;
-    drain_live_queues(2, 24);
-  }
-
-  // Resolve seat faction from the cache only — the graph walk itself is
-  // budgeted to a couple of seats per poll inside detect_faction_from_player(),
-  // and apply_seat_labels() already runs it.
-  int seat_fac[kMaxEconPlayers] = {};
-  for (int s = 0; s < out->player_count && s < kMaxEconPlayers; ++s) {
-    seat_fac[s] = cached_faction_of(out->players[s].player);
-  }
-
-  static std::vector<std::pair<uint32_t, LiveEnt>> copy;
-  if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-  copy.clear();
-  copy.reserve(g_live.size());
-  for (auto it = g_live.begin(); it != g_live.end();) {
-    if (!looks_like_entity(it->first)) {
-      it = g_live.erase(it);
-      continue;
-    }
-    // Eggs only (function no-ops for others); avoid catalog work under the lock.
-    if (key_is_nano_egg(it->second.key)) refresh_core_identity(it->first, &it->second);
-    // Pack-cores die / unpack quickly. Drop dead eggs immediately (don't wait
-    // for DestroyUnit), and drop eggs that vanished from every object list —
-    // otherwise Allied seats keep a stuck「防卫者核心」row forever.
-    if (key_is_nano_egg(it->second.key)) {
-      if (!entity_alive(it->first)) {
-        it = g_live.erase(it);
-        continue;
-      }
-      if (g_live_scan_gen > 0 && it->second.seen_gen > 0 &&
-          (g_live_scan_gen - it->second.seen_gen) >= 2) {
-        it = g_live.erase(it);
-        continue;
-      }
-    }
-    // Drop ghosts that left every scanned list (mis-noted helpers / stale
-    // CreateUnit leftovers). Need a few missed gens so a unit mid-transport
-    // isn't wiped on a single incomplete light scan.
-    if (!key_is_nano_egg(it->second.key) && g_live_scan_gen > 0 &&
-        it->second.seen_gen > 0 && (g_live_scan_gen - it->second.seen_gen) >= 3) {
-      it = g_live.erase(it);
-      continue;
-    }
-    // Field roster = living objects only (BFI filters DESTROYED / dead).
-    if (!entity_alive(it->first)) {
-      if (++it->second.dead_streak >= 2) {
-        it = g_live.erase(it);
-        continue;
-      }
-      ++it;
-      continue;
-    }
-    it->second.dead_streak = 0;
-    uint32_t ow = 0;
-    const bool got =
-        safe_read_u32(it->first + ent_off(kEntOwner, kEntOwnerEp1), &ow) && is_ptr(ow);
-    if (got && ow != it->second.owner && seat_for_owner(out, ow) >= 0) {
-      if (seat_for_owner(out, it->second.owner) < 0) {
-        it->second.owner = ow;
-        it->second.pending_owner = 0;
-        it->second.pending_hits = 0;
-      } else if (it->second.pending_owner == ow) {
-        if (++it->second.pending_hits >= 2) {
-          it->second.owner = ow;
-          it->second.pending_owner = 0;
-          it->second.pending_hits = 0;
-        }
-      } else {
-        it->second.pending_owner = ow;
-        it->second.pending_hits = 1;
-      }
-    } else {
-      it->second.pending_owner = 0;
-      it->second.pending_hits = 0;
-    }
-    // Drop cross-faction units / pack-cores that cannot belong to this seat.
-    // Captured buildings keep their original TypeId and are allowed through.
-    {
-      const int type_fac = faction_of_key(it->second.key);
-      const int seat = seat_for_owner(out, it->second.owner);
-      if (type_fac > 0 && seat >= 0 && seat < kMaxEconPlayers) {
-        const int sf = seat_fac[seat];
-        if (sf > 0 && sf != type_fac) {
-          if (key_is_nano_egg(it->second.key) || !it->second.building) {
-            if (it->second.unit_data && g_tpl_cs_state == 2) {
-              EnterCriticalSection(&g_tpl_cs);
-              g_tpl_type_cache.erase(it->second.unit_data);
-              LeaveCriticalSection(&g_tpl_cs);
-            }
-            it = g_live.erase(it);
-            continue;
-          }
-        }
-      }
-    }
-    copy.emplace_back(it->first, it->second);
-    ++it;
-  }
-  if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-  for (const auto& item : copy) {
-    const int seat = seat_for_owner(out, item.second.owner);
-    if (seat < 0 || !item.second.key[0]) continue;
-    add_roster_count(&out->players[seat], item.second.key, item.second.name,
-                     item.second.building);
-  }
-  for (int i = 0; i < out->player_count; ++i) build_roster_text(&out->players[i]);
-}
-
-using CreateUnitFn = uint32_t(__cdecl*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
-using SpawnObjectFn = uint32_t(__cdecl*)(void* req);
-static CreateUnitFn g_orig_create = nullptr;
-static SpawnObjectFn g_orig_spawn = nullptr;
 static void* g_orig_destroy = nullptr;
-
-static uint32_t __cdecl hk_create_unit(uint32_t a0, uint32_t tmpl, uint32_t pos, uint32_t owner,
-                                      uint32_t info) {
-  uint32_t ent = 0;
-  if (g_orig_create) ent = g_orig_create(a0, tmpl, pos, owner, info);
-  __try {
-    if (is_ptr(ent)) queue_live_add(ent, owner);
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-  }
-  return ent;
-}
-
-// 0x51A210 allocates every object (production, buildings, projectiles).
-// Owner is often written by the caller after this returns, so remember the
-// pointer and classify it on the next stats refresh.
-static uint32_t __cdecl hk_spawn_object(void* req) {
-  uint32_t ent = g_orig_spawn ? g_orig_spawn(req) : 0;
-  __try {
-    // Match load allocates map props / FX / helpers in a burst. Queuing them
-    // all for TypeId classification freezes Present — CreateUnit still tracks
-    // real units, and the light player-list scan catches the rest after settle.
-    if (is_ptr(ent) && !roster_early_load()) {
-      uint32_t unit_data = 0;
-      safe_read_u32(ent + 4, &unit_data);
-      if (!tpl_cached_reject(unit_data)) queue_live_add(ent, 0);
-    }
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-  }
-  return ent;
-}
 
 static void __cdecl forget_live_from_hook(uint32_t ent) {
   __try {
@@ -4073,27 +3115,12 @@ static void install_roster_hooks_impl() {
     log("roster MH_Initialize failed: %d", (int)st);
     return;
   }
-  void* create = reinterpret_cast<void*>(module_base() + (kFnCreateUnit - kModBase));
-  void* spawn = reinterpret_cast<void*>(module_base() + (0x0051A210 - kModBase));
   void* destroy = reinterpret_cast<void*>(module_base() + (kFnDestroy - kModBase));
-  if (!g_orig_create) {
-    st = MH_CreateHook(create, reinterpret_cast<void*>(&hk_create_unit),
-                       reinterpret_cast<void**>(&g_orig_create));
-    if (st != MH_OK) log("hook CreateUnit failed: %d", (int)st);
-  }
-  if (!g_orig_spawn) {
-    st = MH_CreateHook(spawn, reinterpret_cast<void*>(&hk_spawn_object),
-                       reinterpret_cast<void**>(&g_orig_spawn));
-    if (st != MH_OK) log("hook SpawnObject failed: %d", (int)st);
-  }
   if (!g_orig_destroy) {
     st = MH_CreateHook(destroy, reinterpret_cast<void*>(&hk_destroy_unit), &g_orig_destroy);
     if (st != MH_OK) log("hook Destroy failed: %d", (int)st);
   }
-  if (g_orig_create) MH_EnableHook(create);
-  if (g_orig_spawn) MH_EnableHook(spawn);
   if (g_orig_destroy) MH_EnableHook(destroy);
-  log("roster hooks armed create=%p spawn=%p destroy=%p", create, spawn, destroy);
 }
 
 // ---------------------------------------------------------------------------
@@ -4210,225 +3237,6 @@ static void install_sp_probe() {
     log("sp probe ready hook failed: %d", (int)st);
     g_orig_sp_ready = nullptr;
   }
-}
-
-// Gather entities from every player's lists (and global multi-owner lists),
-// then bucket into each PlayerEconomy by owner / player_id.
-//
-// BFI-style approach: keep walking TheGameLogic / player object vectors on a
-// short interval instead of trusting Create/Destroy hooks alone. Hooks still
-// make adds/removes feel instant; the scan corrects misses and save loads.
-// Sub-phase timings of the last fill_all_rosters() call: rediscover branch,
-// object-list light scan, and the publish/tally pass. Logged by the economy
-// poll so a remaining stall can be attributed without guessing.
-static double g_roster_ph_rediscover = 0, g_roster_ph_light = 0, g_roster_ph_publish = 0;
-static bool g_roster_ph_logged = false;
-
-static void fill_all_rosters(MatchEconomy* out) {
-  if (!out || out->player_count <= 0) return;
-  g_roster_ph_logged = false;
-
-  // Sub-phase timings for the perf log (read after the call).
-  LARGE_INTEGER rf{}, ft0{}, ftp{};
-  QueryPerformanceFrequency(&rf);
-  QueryPerformanceCounter(&ft0);
-  ftp = ft0;
-  auto mark = [&](double* slot) {
-    QueryPerformanceCounter(&ftp);
-    if (rf.QuadPart > 0) {
-      *slot = (double)(ftp.QuadPart - ft0.QuadPart) * 1000.0 / (double)rf.QuadPart;
-      ft0 = ftp;
-    }
-  };
-  double ph_rediscover = 0, ph_light = 0, ph_publish = 0;
-
-  uint32_t local_id = 0;
-  for (int i = 0; i < out->player_count; ++i) {
-    if (out->players[i].is_local) {
-      local_id = out->players[i].player_id;
-      break;
-    }
-  }
-  if (g_roster_local_id && local_id && local_id != g_roster_local_id) {
-    clear_roster_caches();
-  }
-  if (local_id) g_roster_local_id = local_id;
-
-  const DWORD now = GetTickCount();
-  const bool rescan = (int)(g_roster_rescan_until - now) > 0;
-  // Open → one seed walk. After that, while the panel stays open, reconcile
-  // with another cheap full player-list walk every ~2s (same path, no clear of
-  // g_live) so counts stay accurate without hide/show. Money/power stay on the
-  // separate 100ms refresh.
-  const bool need_seed_walk = g_roster_seed_burst && !g_seed_walk_done;
-  const bool scan_wait =
-      !need_seed_walk && rescan && (int)(now - g_rescan_began) < 4000;
-  const bool light_due =
-      need_seed_walk ||
-      (!g_roster_seed_burst && !scan_wait && (int)(now - g_roster_next_light) >= 0);
-  const bool rediscover_due =
-      (need_seed_walk && g_logic_off_n == 0) ||
-      (!g_roster_seed_burst && !scan_wait &&
-       ((rescan && g_logic_off_n == 0) || (int)(now - g_roster_next_rediscover) >= 0));
-  if (g_catalog_budget < 4) g_catalog_budget = 4;
-
-  constexpr uint32_t kGameLogicRva = 0x8DDE84;  // VA 0xCDDE84
-  uint32_t logic = 0;
-  safe_read_u32(module_base() + kGameLogicRva, &logic);
-
-  auto read_logic_vec = [&](uint32_t off, uint32_t* begin, uint32_t* end) -> bool {
-    if (!is_ptr(logic) || !begin || !end) return false;
-    if (!safe_read_u32(logic + off, begin) || !safe_read_u32(logic + off + 4, end)) return false;
-    return valid_ent_vector_range(*begin, *end, nullptr);
-  };
-
-  if (rediscover_due) {
-    if (rescan || !g_live_seeded) {
-      g_logic_off_n = 0;
-      g_logic_refresh = 0;
-      g_player_vec_cache_n = 0;
-    }
-    // Units and buildings live in different lists. Refresh the set periodically
-    // instead of locking onto whichever list was largest once.
-    if (is_ptr(logic) && (g_logic_off_n == 0 || ++g_logic_refresh >= 2)) {
-      g_logic_refresh = 0;
-      g_player_vec_cache_n = 0;
-      struct Cand {
-        uint32_t off = 0;
-        int n = 0;
-      };
-      Cand cands[80] = {};
-      int nc = 0;
-      uint32_t seen_begin[400] = {};
-      int nseen = 0;
-      // Coarse step — enough to find the big object lists without melting Present.
-      for (uint32_t off = 0x20; off <= 0x600; off += 8) {
-        uint32_t begin = 0, end = 0;
-        if (!read_logic_vec(off, &begin, &end)) continue;
-        bool dup = false;
-        for (int k = 0; k < nseen; ++k) {
-          if (seen_begin[k] == begin) {
-            dup = true;
-            break;
-          }
-        }
-        if (dup || nseen >= 200) continue;
-        seen_begin[nseen++] = begin;
-        const int n = score_owned_vector(begin, end, out);
-        if (n < 1) continue;
-        if (nc >= 40) {
-          int worst = 0;
-          for (int i = 1; i < nc; ++i) {
-            if (cands[i].n < cands[worst].n) worst = i;
-          }
-          if (n <= cands[worst].n) continue;
-          cands[worst] = Cand{off, n};
-        } else {
-          cands[nc++] = Cand{off, n};
-        }
-      }
-      std::sort(cands, cands + nc, [](const Cand& a, const Cand& b) { return a.n > b.n; });
-      g_logic_off_n = 0;
-      for (int i = 0; i < nc && g_logic_off_n < kMaxLogicLists; ++i) {
-        if (cands[i].n < 1) break;
-        g_logic_offs[g_logic_off_n++] = cands[i].off;
-      }
-    }
-    g_roster_next_rediscover = now + (rescan ? 4000u : 20000u);
-  }
-  mark(&ph_rediscover);
-
-  if (light_due || rediscover_due) {
-    ++g_live_scan_gen;
-    if (g_live_scan_gen <= 0) g_live_scan_gen = 1;
-    g_live_scan_tick = 0;
-    // Reconcile walks must re-consider ents that were dropped during the noisy
-    // open-seed (junk vectors / owner not ready). Keeping g_live_drop forever
-    // made mid-match counts freeze until the user hid and reopened the panel.
-    if (!need_seed_walk && g_live_seeded) {
-      if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-      g_live_drop.clear();
-      g_live_retries.clear();
-      if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-    }
-
-    auto note_player_vec = [&](uint32_t begin, uint32_t end, uint32_t list_owner) {
-      uint32_t n = 0;
-      if (!valid_ent_vector_range(begin, end, &n)) return;
-      for (uint32_t i = 0; i < n; ++i) {
-        uint32_t ent = 0;
-        if (!safe_read_u32(begin + i * 4u, &ent) || !is_ptr(ent)) continue;
-        touch_or_note_live(ent, list_owner);
-      }
-    };
-    auto touch_logic_vec = [&](uint32_t begin, uint32_t end) {
-      uint32_t n = 0;
-      if (!valid_ent_vector_range(begin, end, &n)) return;
-      for (uint32_t i = 0; i < n; ++i) {
-        uint32_t ent = 0;
-        if (!safe_read_u32(begin + i * 4u, &ent) || !is_ptr(ent)) continue;
-        touch_live_only(ent);
-      }
-    };
-
-    for (int i = 0; i < out->player_count; ++i) {
-      uint32_t offs[kMaxEntVecOffs] = {};
-      const int no =
-          cached_offs_for_player(out->players[i].player, out->players[i].player_id, offs,
-                                 kMaxEntVecOffs);
-      for (int k = 0; k < no; ++k) {
-        uint32_t begin = 0, end = 0;
-        if (!resolve_vector_off(out->players[i].player, offs[k], &begin, &end)) continue;
-        note_player_vec(begin, end, out->players[i].player);
-      }
-    }
-    // Global lists only keep known ents alive in seen_gen — never seed ghosts.
-    for (int i = 0; i < g_logic_off_n; ++i) {
-      uint32_t begin = 0, end = 0;
-      if (read_logic_vec(g_logic_offs[i], &begin, &end)) touch_logic_vec(begin, end);
-    }
-
-    int live_n = 0;
-    int pending = 0;
-    if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-    live_n = (int)g_live.size();
-    pending = g_add_n;
-    if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-    if (live_n == g_rescan_last_n) {
-      ++g_rescan_stable;
-    } else {
-      g_rescan_stable = 0;
-      g_rescan_last_n = live_n;
-    }
-
-    // Enqueue walk is cheap; Present drains the classify queue.
-    if (need_seed_walk) {
-      g_seed_walk_done = true;
-      log("roster: full scan enqueued pending=%d live=%d overflow=%d logicLists=%d", pending,
-          live_n, g_seed_queue_overflow ? 1 : 0, g_logic_off_n);
-    } else if (g_live_seeded && light_due) {
-      log("roster: reconcile walk pending=%d live=%d logicLists=%d", pending, live_n,
-          g_logic_off_n);
-    }
-    // Keep reconcile aligned with the 2s economy poll while the panel is open.
-    g_roster_next_light = now + 2000u;
-    g_roster_next_scan = g_roster_next_light;
-    log("roster: scan light=%d rediscover=%d live=%d pending=%d logicLists=%d seeded=%d burst=%d",
-        light_due ? 1 : 0, rediscover_due ? 1 : 0, live_n, pending, g_logic_off_n,
-        g_live_seeded ? 1 : 0, g_roster_seed_burst ? 1 : 0);
-    if (rescan && g_rescan_stable >= 2 && (int)(now - g_rescan_began) >= 5000) {
-      log("roster rescan settled live=%d", live_n);
-      g_roster_rescan_until = now;
-    }
-  }
-  mark(&ph_light);
-
-  publish_live_roster(out);
-  mark(&ph_publish);
-  g_roster_ph_rediscover = ph_rediscover;
-  g_roster_ph_light = ph_light;
-  g_roster_ph_publish = ph_publish;
-  g_roster_ph_logged = true;
 }
 
 static bool seat_has_record(const PlayerEconomy& pe) {
@@ -4722,8 +3530,7 @@ static bool uprising_neutral_seat(const PlayerEconomy& pe) {
   return !pe.money;
 }
 
-// Uprising: no roster yet, so retail seat_entered_battle (needs unit counts)
-// would hide everyone. Keep seats that look like real match players.
+// Player pickers also use this filter before a roster snapshot is available.
 static bool uprising_seat_ok(const PlayerEconomy& pe) {
   if (!is_ptr(pe.player)) return false;
   if (seat_is_dummy_local(pe)) return false;
@@ -4886,8 +3693,7 @@ static void apply_seat_labels(MatchEconomy* out) {
 
 // GameLogic+0x148. 1/2/4 are live matches; 6/7 are replay variants of those.
 // 9 is the freshly constructed / shell value. Anything else is not a battle.
-static uint32_t g_battle_logic = 0;
-static float g_battle_seconds = -1.f;
+
 
 struct ProtocolFace {
   const char* id;
@@ -6071,6 +4877,8 @@ static bool read_battle_clock(uint32_t* logic_out, float* seconds_out) {
   return true;
 }
 
+static void publish_field_counts(MatchEconomy* out);
+
 bool collect_match_economy_impl(MatchEconomy* out) {
   if (!out) return false;
   // Phase timings. The whole poll is throttled to 2s by the stats board, but if
@@ -6101,25 +4909,9 @@ bool collect_match_economy_impl(MatchEconomy* out) {
   uint32_t battle_logic = 0;
   float battle_seconds = 0.f;
   if (!read_battle_clock(&battle_logic, &battle_seconds)) {
-    if (g_battle_logic != 0) {
-      log("battle left logic=%08X clock=%.1f", g_battle_logic, g_battle_seconds);
-    }
-    clear_roster_caches();
-    g_battle_logic = 0;
-    g_battle_seconds = -1.f;
     std::snprintf(out->note, sizeof(out->note), u8"未进入对局");
     return false;
   }
-  if (battle_logic != g_battle_logic ||
-      (g_battle_seconds >= 0.f && battle_seconds + 2.f < g_battle_seconds)) {
-    if (g_battle_logic != 0 || g_battle_seconds >= 0.f) {
-      log("battle reset logic %08X -> %08X clock %.1f -> %.1f", g_battle_logic, battle_logic,
-          g_battle_seconds, battle_seconds);
-    }
-    clear_roster_caches();
-  }
-  g_battle_logic = battle_logic;
-  g_battle_seconds = battle_seconds;
   out->match_seconds = battle_seconds;
 
   uint32_t list = 0;
@@ -6168,11 +4960,8 @@ bool collect_match_economy_impl(MatchEconomy* out) {
 
   mark(&ph_walk);
 
-  // Unit tallies use retail entity offsets. Leave them off on Uprising.
-  if (!uprising_active()) {
-    fill_all_rosters(out);
-    mark(&ph_roster);
-  }
+  publish_field_counts(out);
+  mark(&ph_roster);
 
   // Drop spectators and seats that have not entered. Keep anyone already
   // shown this match, including after defeat.
@@ -6263,7 +5052,7 @@ bool collect_match_economy_impl(MatchEconomy* out) {
   // Protocol key rebuild alone is ~40ms. Skip it while a full-scan seed is
   // still draining — the board only needs unit/building tallies then, and the
   // 500ms seed poll was hitching Present on proto every time.
-  if (!uprising_active() && !g_roster_seed_burst) {
+  if (!uprising_active() && g_live_seeded) {
     for (int i = 0; i < out->player_count; ++i) fill_player_protocols(&out->players[i]);
   }
   mark(&ph_proto);
@@ -6285,15 +5074,8 @@ bool collect_match_economy_impl(MatchEconomy* out) {
                                    (double)perf_freq.QuadPart
                              : 0.0;
     if (total >= 25.0) {
-      if (g_roster_ph_logged) {
-        log("perf: economy total=%.1fms walk=%.1f roster=%.1f labels=%.1f proto=%.1f players=%d "
-            "| roster rd=%.1f light=%.1f pub=%.1f",
-            total, ph_walk, ph_roster, ph_label, ph_proto, out->player_count,
-            g_roster_ph_rediscover, g_roster_ph_light, g_roster_ph_publish);
-      } else {
-        log("perf: economy total=%.1fms walk=%.1f roster=%.1f labels=%.1f proto=%.1f players=%d",
-            total, ph_walk, ph_roster, ph_label, ph_proto, out->player_count);
-      }
+      log("perf: economy total=%.1fms walk=%.1f roster=%.1f labels=%.1f proto=%.1f players=%d",
+          total, ph_walk, ph_roster, ph_label, ph_proto, out->player_count);
     }
   }
   return out->valid;
@@ -6439,11 +5221,14 @@ static void refresh_match_world_gate() {
   }
 }
 
+// VAs verified independently in ra3_1.12.game and ra3ep1_1.0.game.
+
+
 static bool thiscall_build_lock(uint32_t player, uint32_t tmpl, bool locked) {
   if (!g_lock_world_ready) return false;
-  if (!is_ptr(player) || !is_ptr(tmpl) || !module_base()) return false;
-  const uint32_t fn =
-      module_base() + ((locked ? kFnBuildDisable : kFnBuildEnable) - kModBase);
+  if (!is_ptr(player) || !is_ptr(tmpl) || !loaded_module()) return false;
+  const uint32_t fn = locked ? game_address(kFnBuildDisable, 0x892C90)
+                             : game_address(kFnBuildEnable, 0x88F5E0);
   __try {
     __asm {
       mov ecx, player
@@ -6479,6 +5264,11 @@ static bool build_lock_skip_name(const char* name) {
 }
 
 static bool build_lock_skip_id(const char* id) {
+  if (id && !uprising_active()) {
+    for (const auto& unit : kUprisingUnits) {
+      if (_stricmp(id, unit.id) == 0) return true;
+    }
+  }
   if (!id || !id[0]) return true;
   if (should_hide_roster_type(id)) return true;
   if (contains_ic(id, "RadarDish") || contains_ic(id, "BalloonBomb") ||
@@ -6561,23 +5351,43 @@ static int build_faction_rank(const char* id) {
   return 3;
 }
 
+static bool template_ban_key(uint32_t tmpl, uint32_t* key_out);
+
 static void rebuild_build_catalog() {
   g_build_catalog.clear();
   g_build_catalog_ready = false;
-  if (!module_base()) return;
+  if (!loaded_module()) return;
   uint32_t factory = 0;
-  if (!safe_read_u32(module_base() + kThingFactoryRva, &factory) || !is_ptr(factory)) {
+  if (!safe_read_u32(game_address(kModBase + kThingFactoryRva, 0xCFD3C8), &factory) || !is_ptr(factory)) {
     return;
   }
   uint32_t tmpl = 0;
   if (!safe_read_u32(factory + 0x24, &tmpl) || !is_ptr(tmpl)) return;
-  g_build_catalog_ready = true;
+  // Uprising template records expose the same NameKey used by its build ban list.
+  std::unordered_map<uint32_t, std::string> uprising_ids;
+  if (uprising_active()) {
+    ensure_unit_names_cs();
+    EnterCriticalSection(&g_unit_names_cs);
+    load_unit_names_unlocked();
+    for (const auto& entry : g_unit_names) uprising_ids.emplace(name_key(entry.first.c_str()), entry.first);
+    LeaveCriticalSection(&g_unit_names_cs);
+    for (const auto& entry : kUnitNamesZh) uprising_ids[name_key(entry.id)] = entry.id;
+    for (const auto& entry : kUprisingUnits) uprising_ids[name_key(entry.id)] = entry.id;
+  }
   for (int n = 0; n < 4096 && is_ptr(tmpl); ++n) {
     uint32_t vt = 0;
     if (!safe_read_u32(tmpl, &vt) || !is_ptr(vt)) break;
     char id[96] = {};
-    if (template_name_hint(tmpl) &&
-        resolve_primary_catalog_id(tmpl, id, sizeof(id)) && !build_lock_skip_id(id)) {
+    if (uprising_active()) {
+      uint32_t key = 0;
+      if (template_ban_key(tmpl, &key)) {
+        const auto found = uprising_ids.find(key);
+        if (found != uprising_ids.end()) std::snprintf(id, sizeof(id), "%s", found->second.c_str());
+      }
+    } else if (template_name_hint(tmpl) && !resolve_primary_catalog_id(tmpl, id, sizeof(id))) {
+      id[0] = 0;
+    }
+    if (id[0] && !build_lock_skip_id(id)) {
       int found = -1;
       for (int i = 0; i < (int)g_build_catalog.size(); ++i) {
         if (std::strcmp(g_build_catalog[i].id, id) == 0) {
@@ -6604,6 +5414,7 @@ static void rebuild_build_catalog() {
     if (!safe_read_u32(tmpl + 0xC, &next) || next == tmpl) break;
     tmpl = next;
   }
+  g_build_catalog_ready = !g_build_catalog.empty();
   std::sort(g_build_catalog.begin(), g_build_catalog.end(),
             [](const BuildTpl& a, const BuildTpl& b) {
               const int fa = build_faction_rank(a.id);
@@ -6627,12 +5438,145 @@ static void ensure_build_catalog() {
   if (!g_build_catalog_ready) rebuild_build_catalog();
 }
 
+// Counts are keyed by the template's stable asset ID. A save may reuse both
+// entity and template addresses, so neither is used to identify a type across scans.
+using FieldCounts = std::map<std::pair<uint32_t, uint32_t>, int>;
+static FieldCounts g_field_counts, g_scanning_counts;
+static std::unordered_map<uint32_t, std::string> g_field_ids;
+static std::unordered_set<uint32_t> g_scanning_entities;
+static uint32_t g_cycle_anchor = 0;
+static unsigned g_cycle_span = 1, g_cycle_steps = 0;
+static uint32_t g_field_cursor = 0, g_field_logic = 0, g_field_list = 0, g_field_local = 0;
+static float g_field_seconds = -1.f;
+static DWORD g_field_due = 0;
+static unsigned g_field_revision = 0, g_field_epoch = 0;
+
+static void ensure_field_ids() {
+  if (!g_field_ids.empty()) return;
+  auto remember = [](const char* id) {
+    if ((build_faction_rank(id) < 3 || type_id_is_building(id)) && !should_hide_roster_type(id))
+      g_field_ids[name_key(id)] = id;
+  };
+  ensure_unit_names_cs();
+  EnterCriticalSection(&g_unit_names_cs);
+  load_unit_names_unlocked();
+  for (const auto& entry : g_unit_names) remember(entry.first.c_str());
+  LeaveCriticalSection(&g_unit_names_cs);
+  for (const auto& entry : kUnitNamesZh) remember(entry.id);
+  if (uprising_active()) {
+    for (const auto& entry : kUprisingUnits) remember(entry.id);
+  }
+}
+
+static void discard_field_scan() {
+  g_field_cursor = 0;
+  g_scanning_entities.clear();
+  g_scanning_counts.clear();
+  g_cycle_anchor = 0;
+  g_cycle_span = 1;
+  g_cycle_steps = 0;
+}
+
+static void publish_field_counts(MatchEconomy* out) {
+  for (int i = 0; i < out->player_count; ++i) out->players[i].roster_count = 0;
+  for (const auto& entry : g_field_counts) {
+    const int seat = seat_for_owner(out, entry.first.first);
+    if (seat < 0) continue;
+    const auto type = g_field_ids.find(entry.first.second);
+    if (type == g_field_ids.end()) continue;
+    const char* id = type->second.c_str();
+    add_roster_count(&out->players[seat], id, lookup_zh_name(id), type_id_is_building(id), entry.second);
+  }
+  for (int i = 0; i < out->player_count; ++i) build_roster_text(&out->players[i]);
+}
+
+static void field_roster_tick() {
+  uint32_t logic = 0, list = 0, local = 0;
+  float seconds = -1.f;
+  if (read_battle_clock(&logic, &seconds)) {
+    safe_read_u32(loaded_module() + player_list_rva(), &list);
+    if (is_ptr(list)) safe_read_u32(list + kPlayerListLocalOff, &local);
+  }
+  if (logic != g_field_logic || list != g_field_list || local != g_field_local ||
+      seconds < g_field_seconds) {
+    discard_field_scan();
+    g_field_counts.clear();
+    clear_roster_caches();
+    g_field_logic = logic;
+    g_field_list = list;
+    g_field_local = local;
+    g_field_due = 0;
+    ++g_field_epoch;
+    ++g_field_revision;
+  }
+  g_field_seconds = seconds;
+  if (!is_ptr(logic) || !is_ptr(list)) return;
+  const DWORD now = GetTickCount();
+  if (!g_field_cursor) {
+    // Reclaim the previous snapshot during the interval between scans.
+    for (int i = 0; i < 256 && !g_scanning_entities.empty(); ++i)
+      g_scanning_entities.erase(g_scanning_entities.begin());
+    if (!g_scanning_entities.empty()) return;
+    if (g_field_due && (int32_t)(now - g_field_due) < 0) return;
+    discard_field_scan();
+    ensure_field_ids();
+    if (!safe_read_u32(logic + 0xB4, &g_field_cursor)) return;
+  }
+  LARGE_INTEGER start{}, tick{};
+  static const LONGLONG budget = [] {
+    LARGE_INTEGER freq{};
+    QueryPerformanceFrequency(&freq);
+    return freq.QuadPart / 2000;  // 0.5 ms per rendered frame
+  }();
+  QueryPerformanceCounter(&start);
+  // GameLogic's live-object list (retail 0x51B6B0, EP1 0x521EE0).
+  for (int i = 0; g_field_cursor && i < 256; ++i) {
+    const uint32_t ent = g_field_cursor;
+    // Brent's cycle check rejects a broken list without allocating one node per object.
+    if (!is_ptr(ent) || ent == g_cycle_anchor || g_cycle_span > 65536 ||
+        !safe_read_u32(ent + 0x7C, &g_field_cursor)) {
+      discard_field_scan();
+      g_field_due = now + 100;
+      return;
+    }
+    if (++g_cycle_steps == g_cycle_span) {
+      g_cycle_anchor = ent;
+      g_cycle_steps = 0;
+      g_cycle_span *= 2;
+    }
+    uint32_t owner = 0, tmpl = 0, key = 0;
+    if (safe_read_u32(ent + ent_off(kEntOwner, kEntOwnerEp1), &owner) && is_ptr(owner) &&
+        safe_read_u32(ent + 4, &tmpl) && is_ptr(tmpl) && template_ban_key(tmpl, &key) &&
+        g_field_ids.count(key) && entity_alive(ent)) {
+      ++g_scanning_counts[{owner, key}];
+      g_scanning_entities.insert(ent);
+    }
+    if ((i & 15) == 15) {
+      QueryPerformanceCounter(&tick);
+      if (tick.QuadPart - start.QuadPart >= budget) break;
+    }
+  }
+  if (g_field_cursor) return;
+  if (g_field_counts != g_scanning_counts) {
+    g_field_counts.swap(g_scanning_counts);
+    ++g_field_revision;
+  }
+  if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
+  g_live.swap(g_scanning_entities);
+  if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
+  if (!g_live_seeded) ++g_field_epoch;
+  g_live_seeded = true;
+  g_field_due = now + 250;
+}
+
 static void collect_lock_players(uint32_t* out, int* n) {
   *n = 0;
   if (!read_battle_clock(nullptr, nullptr)) return;
   uint32_t list = 0;
-  if (!safe_read_u32(module_base() + kLocalPlayerRva, &list) || !is_ptr(list)) return;
-  for (int i = 0; i < (int)kPlayerListSlots && *n < kMaxEconPlayers; ++i) {
+  if (!safe_read_u32(loaded_module() + player_list_rva(), &list) || !is_ptr(list)) return;
+  uint32_t count = 0;
+  if (!safe_read_u32(list + kPlayerListCountOff, &count) || count > kPlayerListSlots) return;
+  for (uint32_t i = 0; i < count && *n < kMaxEconPlayers; ++i) {
     uint32_t player = 0;
     if (!safe_read_u32(list + kPlayerListArrayOff + (uint32_t)i * 4u, &player) ||
         !is_ptr(player)) {
@@ -6755,7 +5699,7 @@ static void build_lock_tick_impl() {
   sync_disable_superweapon_toggle();
   const bool lock_ready = in_battle && g_lock_world_ready && g_lock_enter_tick != 0 &&
                           now - g_lock_enter_tick >= 3000;
-  if (!g_build_bans.empty() && module_base() && lock_ready) {
+  if (!g_build_bans.empty() && loaded_module() && lock_ready) {
     uint32_t players[kMaxEconPlayers] = {};
     int pn = 0;
     collect_lock_players(players, &pn);
@@ -6826,6 +5770,12 @@ static void lock_face_of(const char* id, const char* fallback_name, LockFace* ou
   if (!id || !id[0]) return;
   const int fac = build_faction_rank(id);
   const bool egg = contains_ic(id, "Egg");
+  if (uprising_active() && (std::strcmp(id, "JapanFortressShip") == 0 ||
+                            std::strcmp(id, "JapanFortressShipEgg") == 0)) {
+    face_set(out, "jp_giga_fortress", u8"超级要塞", "JapanFortressShip", u8"超级要塞",
+             egg ? 1 : 0, false, false);
+    return;
+  }
 
   if (is_superweapon_lock_id(id) && fac <= 2) {
     const bool adv = contains_ic(id, "Advanced") || contains_ic(id, "ProtonCollider") ||
@@ -8914,8 +7864,8 @@ static void sync_purchase_cells() {
       uint32_t player, side, side_data, side_key;
       if (safe_read_u32(store + 0x18, &player) && safe_read_u32(player + 0x10, &side) &&
           safe_read_u32(side, &side_data) && safe_read_u32(side_data + 0x30, &side_key))
-        image = reinterpret_cast<LockImage>(va_of(0xA229B0))(side_key);
-      reinterpret_cast<RemovePending>(va_of(0xA2F5C0))(cell, 0);
+        image = reinterpret_cast<LockImage>(game_address(0xA229B0, 0xA33980))(side_key);
+      reinterpret_cast<RemovePending>(game_address(0xA2F5C0, 0xA41C00))(cell, 0);
       safe_write_u8(cell + 0x18, 1);
       reinterpret_cast<SetView>(set_image)(view, image);
       reinterpret_cast<SetView>(set_state)(view, 1);
@@ -8925,7 +7875,7 @@ static void sync_purchase_cells() {
         safe_read_u32(art_data + 4, &image);
       safe_write_u8(cell + 0x18, 0);
       reinterpret_cast<SetView>(set_image)(view, image);
-      reinterpret_cast<UpdateCell>(va_of(0xA29910))(cell);
+      reinterpret_cast<UpdateCell>(game_address(0xA29910, 0xA3B640))(cell);
     }
     g_purchase_overrides[i] = ban;
     log("protocol store cell %u key=%08X lock=%d image=%08X", i, key, ban, image);
@@ -8951,10 +7901,10 @@ static void __fastcall purchase_store_close(uint32_t self, void*) {
 
 static void install_purchase_store_hooks() {
   static bool tried = false;
-  if (tried || uprising_active() || !loaded_module()) return;
+  if (tried || !loaded_module()) return;
   tried = true;
-  auto close = reinterpret_cast<void*>(va_of(0xA29970));
-  auto open = reinterpret_cast<void*>(va_of(0xA2F610));
+  auto close = reinterpret_cast<void*>(game_address(0xA29970, 0xA3B6A0));
+  auto open = reinterpret_cast<void*>(game_address(0xA2F610, 0xA41C50));
   const MH_STATUS init = MH_Initialize();
   if ((init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) ||
       MH_CreateHook(close, reinterpret_cast<void*>(&purchase_store_close),
@@ -10322,7 +9272,45 @@ static bool type_id_registered(const char* id) {
   return std::binary_search(all.begin(), all.end(), std::string(id));
 }
 
+// ThingFactory includes objects supplied by the current map as well as the base game.
+using LoadedTemplates = std::unordered_map<uint32_t, uint32_t>;
+
+static uint32_t loaded_template_head() {
+  uint32_t factory = 0, head = 0;
+  if (!loaded_module() ||
+      !safe_read_u32(game_address(kModBase + kThingFactoryRva, 0xCFD3C8), &factory) ||
+      !is_ptr(factory) || !safe_read_u32(factory + 0x24, &head)) return 0;
+  return is_ptr(head) ? head : 0;
+}
+
+template <class Visitor>
+static void walk_loaded_templates(uint32_t tmpl, Visitor visit) {
+  for (int i = 0; i < 8192 && is_ptr(tmpl); ++i) {
+    uint32_t key = 0, next = 0;
+    if (template_ban_key(tmpl, &key) && !visit(key, tmpl)) break;
+    if (!safe_read_u32(tmpl + 0xC, &next) || next == tmpl) break;
+    tmpl = next;
+  }
+}
+
+static void index_loaded_templates(uint32_t head, LoadedTemplates& entries) {
+  entries.clear();
+  walk_loaded_templates(head, [&](uint32_t key, uint32_t tmpl) {
+    entries.emplace(key, tmpl);
+    return true;
+  });
+}
+
 static uint32_t find_template_by_id(const char* id) {
+  if (uprising_active() && id && *id) {
+    const uint32_t wanted = name_key(id);
+    uint32_t found = 0;
+    walk_loaded_templates(loaded_template_head(), [&](uint32_t key, uint32_t tmpl) {
+      if (key == wanted) found = tmpl;
+      return found == 0;
+    });
+    return found;
+  }
   if (!module_base() || !id || !id[0]) return 0;
   // ① 哈希直查（权威路径，Copilot 的 pipeline 同款）：不依赖名单、不扫内存，
   //    名字在内存里但扫桶配不上的特殊单位也能查到。
@@ -10402,11 +9390,12 @@ struct SummonSnap {
   char ids[64][96] = {};
 };
 
+static SRWLOCK g_summon_lock = SRWLOCK_INIT;
 static SummonSnap g_summon_snap;
 
 static bool summon_prepare_impl(uint32_t player, int count, const char* const* type_ids,
                                 int type_count, std::string* out_msg) {
-  if (!module_base()) {
+  if (!loaded_module()) {
     if (out_msg) *out_msg = u8"未找到游戏模块";
     return false;
   }
@@ -10417,20 +9406,23 @@ static bool summon_prepare_impl(uint32_t player, int count, const char* const* t
     return false;
   }
   if (type_count > 64) type_count = 64;
-  g_summon_snap = SummonSnap{};
-  g_summon_snap.player = player;
-  g_summon_snap.count = count;
+  SummonSnap snap{};
+  snap.player = player;
+  snap.count = count;
   for (int i = 0; i < type_count; ++i) {
     if (!type_ids[i] || !type_ids[i][0]) continue;
     // 建筑也允许召唤（引擎的 CreateUnit 对建筑模板同样有效）。
-    std::snprintf(g_summon_snap.ids[g_summon_snap.n], sizeof(g_summon_snap.ids[0]), "%s",
+    std::snprintf(snap.ids[snap.n], sizeof(snap.ids[0]), "%s",
                   type_ids[i]);
-    if (++g_summon_snap.n >= 64) break;
+    if (++snap.n >= 64) break;
   }
-  if (g_summon_snap.n <= 0) {
+  if (snap.n <= 0) {
     if (out_msg) *out_msg = u8"请先选择要召唤的单位 / 建筑";
     return false;
   }
+  AcquireSRWLockExclusive(&g_summon_lock);
+  g_summon_snap = snap;
+  ReleaseSRWLockExclusive(&g_summon_lock);
   return true;
 }
 
@@ -10462,7 +9454,8 @@ static uint32_t create_unit_on_this_thread(uint32_t tmpl, uint32_t pos, uint32_t
   uint32_t ent = 0;
   if (threw) *threw = false;
   __try {
-    ent = reinterpret_cast<Fn>(va_of(kFnCreateUnit))(0, tmpl, pos, owner, info);
+    const uint32_t fn = game_address(kFnCreateUnit, 0x6510B0u);
+    ent = reinterpret_cast<Fn>(fn)(0, tmpl, pos, owner, info);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     ent = 0;
     if (threw) *threw = true;
@@ -11029,7 +10022,7 @@ static void drain_unit_spawns_impl() {
       if (is_ptr(ent)) {
         ++made;
         if (s.tag >= 0 && s.tag < 64) ++g_spawn_type_made[s.tag];
-        if (s.z > 0.f) {
+        if (!uprising_active() && s.z > 0.f) {
           int found = 0;
           PosField fields[kMaxPosFields];
           __try {
@@ -11054,7 +10047,7 @@ static void drain_unit_spawns_impl() {
             log("summon: holding %08X at z=%.1f (%d position copies)", ent, s.z, found);
           }
         }
-        if (g_summon_visible_fix) {
+        if (g_summon_visible_fix && !uprising_active()) {
           __try {
             post_create_show(ent);
           } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -11122,7 +10115,9 @@ static float summon_spawn_lift(const char* type_id) {
 static float g_summon_lift_extra = 0.f;
 
 static bool summon_troops_impl(std::string* out_msg) {
+  AcquireSRWLockShared(&g_summon_lock);
   const SummonSnap snap = g_summon_snap;
+  ReleaseSRWLockShared(&g_summon_lock);
   if (snap.n <= 0 || snap.count <= 0) {
     if (out_msg) *out_msg = u8"请先选择要召唤的单位 / 建筑";
     return false;
@@ -11170,9 +10165,16 @@ static bool summon_troops_impl(std::string* out_msg) {
   int planned = 0;
   int missing = 0;
   const char* first_missing = nullptr;
+  LoadedTemplates loaded;
+  index_loaded_templates(loaded_template_head(), loaded);
   for (int i = 0; i < snap.n; ++i) {
     lifts[i] = summon_spawn_lift(snap.ids[i]);
-    tmpls[i] = find_template_by_id(snap.ids[i]);
+    const auto found = loaded.find(name_key(snap.ids[i]));
+    if (found != loaded.end()) {
+      tmpls[i] = found->second;
+    } else if (!uprising_active() && _stricmp(snap.ids[i], "JapanMechaKing") != 0) {
+      tmpls[i] = find_template_by_id(snap.ids[i]);
+    }
     if (!is_ptr(tmpls[i])) {
       ++missing;
       if (!first_missing) first_missing = snap.ids[i];
@@ -11225,7 +10227,7 @@ static bool summon_troops_impl(std::string* out_msg) {
       if (missing) {
         char buf[160];
         std::snprintf(buf, sizeof(buf),
-                      u8"本版本没有 %s（%d 种缺失），已跳过", first_missing, missing);
+                      u8"当前地图未加载 %s（%d 种缺失），已跳过", first_missing, missing);
         *out_msg = buf;
       } else if (failed.size()) {
         char buf[220];
@@ -11244,7 +10246,7 @@ static bool summon_troops_impl(std::string* out_msg) {
     used += std::snprintf(buf, sizeof(buf), u8"已召唤 %d 个单位（归属%s）", made,
                           owner_name[0] ? owner_name : u8"所选玩家");
     if (missing && used < sizeof(buf)) {
-      used += std::snprintf(buf + used, sizeof(buf) - used, u8"，%d 种本版本没有", missing);
+      used += std::snprintf(buf + used, sizeof(buf) - used, u8"，%d 种当前地图未加载", missing);
     }
     if (!failed.empty() && used < sizeof(buf)) {
       std::snprintf(buf + used, sizeof(buf) - used, u8"，%s 等 %d 种造不出来",
@@ -11293,7 +10295,7 @@ static bool spawn_one_mcv(std::string* out_msg) {
   write_f32(pos_buf + 8, spawn[2]);
   CallJob job{};
   job.kind = CallJob::kCdecl;
-  job.fn = va_of(kFnCreateUnit);
+  job.fn = game_address(kFnCreateUnit, 0x6510B0);
   job.nargs = 5;
   job.args[0] = 0;
   job.args[1] = tmpl;
@@ -11482,7 +10484,20 @@ static void crate_catalog_build() {
   // 这条链就是引擎自己按名字查模板时用的那张表，所以扫出来的名字一定能解析。
   int from_factory = 0;
   uint32_t factory = 0;
-  if (module_base() &&
+  if (uprising_active()) {
+    static const char* ids[] = {"AttributeCrate", "BombCrate", "HealCrate", "HealCrateMP",
+                                "MoneyCrate", "MoneyCrateMP", "RandomCrate", "SalvageCrate",
+                                "ShroudCrate", "UnitCrate", "VeterancyCrate", "VeterancyCrateMP"};
+    for (const char* id : ids) {
+      const uint32_t tmpl = find_template_by_id(id);
+      if (!is_ptr(tmpl)) continue;
+      const int idx = crate_catalog_add(id);
+      if (idx >= 0) {
+        g_crates[idx].tmpl = tmpl;
+        ++from_factory;
+      }
+    }
+  } else if (module_base() &&
       safe_read_u32(module_base() + kThingFactoryRva, &factory) && is_ptr(factory)) {
     uint32_t tmpl = 0;
     if (safe_read_u32(factory + 0x24, &tmpl) && is_ptr(tmpl)) {
@@ -11503,7 +10518,7 @@ static void crate_catalog_build() {
   }
   if (from_factory > 0) {
     log("crate catalog: %d crate templates from factory", from_factory);
-  } else if (is_ptr(local_owner_for_ops())) {
+  } else if (!uprising_active() && is_ptr(local_owner_for_ops())) {
     // 兜底：模板表没读到，扫一遍内存里的字符串。这一步要几百毫秒，
     // 只在战局里做（主菜单不需要箱子表，进来了会重新扫）。
     const DWORD t0 = GetTickCount();
@@ -11648,7 +10663,7 @@ static bool spawn_crate_impl(int crate_idx, int count, float height, std::string
     write_f32(pos_buf + 8, spawn[2] + height);
     CallJob job{};
     job.kind = CallJob::kCdecl;
-    job.fn = va_of(kFnCreateUnit);
+    job.fn = game_address(kFnCreateUnit, 0x6510B0);
     job.nargs = 5;
     job.args[0] = 0;
     job.args[1] = tmpl;
@@ -11694,7 +10709,7 @@ static uint32_t g_rank_tmpl[3] = {};
 
 static bool thiscall_set_upgrade(uint32_t player, uint32_t tmpl) {
   using Fn = void(__thiscall*)(uint32_t, uint32_t, uint32_t, uint32_t);
-  const Fn fn = reinterpret_cast<Fn>(va_of(kFnPlayerSetUpgrade));
+  const Fn fn = reinterpret_cast<Fn>(game_address(kFnPlayerSetUpgrade, 0x89AB30));
   __try {
     fn(player, tmpl, 2, 0);
     return true;
@@ -11706,7 +10721,7 @@ static bool thiscall_set_upgrade(uint32_t player, uint32_t tmpl) {
 
 static bool thiscall_clear_upgrade(uint32_t player, uint32_t tmpl) {
   using Fn = void(__thiscall*)(uint32_t, uint32_t, uint32_t);
-  const Fn fn = reinterpret_cast<Fn>(va_of(kFnPlayerClearUpgrade));
+  const Fn fn = reinterpret_cast<Fn>(game_address(kFnPlayerClearUpgrade, 0x8977C0));
   __try {
     fn(player, tmpl, 0);
     return true;
@@ -11721,8 +10736,8 @@ static uint32_t find_upgrade_by_name(uint32_t store, const char* name) {
   alignas(8) uint32_t key[2] = {};
   using Make = uint32_t(__cdecl*)(void*, const char*, int);
   using Find = uint32_t(__thiscall*)(uint32_t, void*);
-  const Make make = reinterpret_cast<Make>(va_of(0x00482BC0));
-  const Find find = reinterpret_cast<Find>(va_of(0x00586CF0));
+  const Make make = reinterpret_cast<Make>(game_address(0x00482BC0, 0x4864C0));
+  const Find find = reinterpret_cast<Find>(game_address(0x00586CF0, 0x58F140));
   __try {
     make(key, name, 0);
     if (!key[0] && !key[1]) return 0;
@@ -11734,9 +10749,9 @@ static uint32_t find_upgrade_by_name(uint32_t store, const char* name) {
 }
 
 static bool ensure_spawn_rank_templates() {
-  if (!module_base()) return false;
+  if (!loaded_module()) return false;
   uint32_t store = 0;
-  if (!safe_read_u32(module_base() + kUpgradeStoreRva, &store) || !is_ptr(store)) {
+  if (!safe_read_u32(game_address(kModBase + kUpgradeStoreRva, 0xCF3740), &store) || !is_ptr(store)) {
     g_rank_store = 0;
     return false;
   }
@@ -11926,7 +10941,7 @@ static int player_spawn_rank_impl(uint32_t player) {
 static bool set_spawn_rank_impl(int level, std::string* out_msg) {
   if (level < 0) level = 0;
   if (level > 3) level = 3;
-  if (!module_base()) {
+  if (!loaded_module()) {
     if (out_msg) *out_msg = u8"未找到游戏模块";
     return false;
   }
@@ -12073,104 +11088,32 @@ void release_purchase_locks() {
 }
 
 void roster_set_active(bool on) {
-  const bool rising = on && !g_roster_active;
+  if (on != g_roster_active) {
+    discard_field_scan();
+    g_field_due = 0;
+    g_field_counts.clear();
+    ++g_field_revision;
+    g_live_seeded = false;
+    ++g_field_epoch;
+  }
   g_roster_active = on;
-  if (!rising || uprising_active()) return;
-  // Each time 战况统计 opens: full-table snapshot of player object lists
-  // (BFI-style), then Present amortizes TypeId classify. Clear the old live
-  // table so mid-match open cannot show a stale / partial army.
-  if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-  g_live.clear();
-  g_live_drop.clear();
-  g_live_retries.clear();
-  g_add_n = 0;
-  g_forget_n = 0;
-  if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-  g_roster_seed_burst = true;
-  g_seed_walk_done = false;
-  g_seed_queue_overflow = false;
-  g_live_seeded = false;
-  g_roster_next_light = 0;
-  g_roster_next_rediscover = 0;
-  log("roster: stats opened — full scan armed");
 }
 
 bool roster_active() { return g_roster_active; }
 
-bool roster_seed_pending() { return g_roster_active && (g_roster_seed_burst || !g_live_seeded); }
+unsigned roster_epoch() { return g_field_epoch; }
+
+unsigned roster_revision() { return g_field_revision; }
+
+void refresh_field_roster(MatchEconomy* out) { publish_field_counts(out); }
 
 void roster_tick() {
-  if (!g_live_cs_ready || uprising_active()) return;
-  // Stats closed: only forget dead objects. Never classify / scan.
-  if (!g_roster_active) {
-    g_catalog_budget = 0;
-    drain_live_queues(0, 24);
-    return;
+  if (g_live_cs_ready) {
+    EnterCriticalSection(&g_live_cs);
+    for (int i = 0; i < 32 && g_forget_n; ++i) g_live.erase(g_forget_q[--g_forget_n]);
+    LeaveCriticalSection(&g_live_cs);
   }
-  auto drain_timeboxed = [&](double budget_ms) {
-    LARGE_INTEGER freq{}, t0{}, t1{};
-    QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&t0);
-    g_catalog_budget = 8;
-    for (int slice = 0; slice < 4; ++slice) {
-      drain_live_queues(4, 8);
-      QueryPerformanceCounter(&t1);
-      const double ms = (freq.QuadPart > 0)
-                            ? (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart
-                            : 0.0;
-      if (ms >= budget_ms) break;
-      int pending_now = 0;
-      if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-      pending_now = g_add_n;
-      if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-      if (pending_now == 0) break;
-      g_catalog_budget = 4;
-    }
-  };
-
-  if (g_roster_seed_burst || !g_live_seeded) {
-    // Time-box classify so a hard template cannot hitch Present. ~2ms/frame.
-    drain_timeboxed(2.0);
-    int pending = 0;
-    int live_n = 0;
-    if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-    pending = g_add_n;
-    live_n = (int)g_live.size();
-    if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-    if (g_seed_walk_done && pending == 0) {
-      if (g_seed_queue_overflow) {
-        g_seed_queue_overflow = false;
-        g_seed_walk_done = false;
-        g_roster_next_light = 0;
-        log("roster: seed queue overflow — another walk armed live=%d", live_n);
-      } else {
-        g_live_seeded = true;
-        g_roster_seed_burst = false;
-        // First reconcile soon after the open seed settles.
-        g_roster_next_light = GetTickCount() + 2000u;
-        log("roster: full scan done live=%d", live_n);
-      }
-    }
-    return;
-  }
-  // After seed: if a reconcile walk enqueued unknowns, keep draining them with
-  // the same time box — otherwise counts lag until the next hide/show.
-  int pending = 0;
-  if (g_live_cs_ready) EnterCriticalSection(&g_live_cs);
-  pending = g_add_n;
-  if (g_live_cs_ready) LeaveCriticalSection(&g_live_cs);
-  if (pending > 0) {
-    drain_timeboxed(2.0);
-    return;
-  }
-  if (roster_early_load()) {
-    g_catalog_budget = 1;
-    drain_live_queues(1, 12);
-    return;
-  }
-  // Keep Present light — list walks live in collect_match_economy (2s wall clock).
-  g_catalog_budget = 3;
-  drain_live_queues(2, 16);
+  if (g_roster_active) field_roster_tick();
 }
 
 void refresh_power_cooldowns() {
@@ -12381,19 +11324,23 @@ void refresh_object_type_names() {
   object_type_names();
 }
 
-bool object_type_exists(const char* type_id) {
-  if (!type_id || !type_id[0]) return false;
-  // 首选哈希直查模板库：这才是引擎的判据，名单扫描（尤其退化的兜底扫描）
-  // 会把现成可召唤的特殊单位误判成"没有"。
-  if (template_find_by_hash(sage_hash_lower(type_id))) return true;
-  const std::vector<std::string>& all = object_type_names();
-  if (all.empty()) return false;
-  // 名单是模板库哈希表里登记的全部类型名；这里只做精确匹配，不碰模板内存。
-  return std::binary_search(all.begin(), all.end(), std::string(type_id));
+// Only the UI uses this cache. Summoning reads a fresh index before it queues creation.
+static LoadedTemplates g_visible_templates;
+bool object_type_list_ready() {
+  static uint32_t previous_head = 0;
+  static DWORD last_refresh = 0;
+  const uint32_t head = battle_clock(nullptr) ? loaded_template_head() : 0;
+  const DWORD now = GetTickCount();
+  if (head != previous_head || (head && now - last_refresh >= 2000)) {
+    index_loaded_templates(head, g_visible_templates);
+    previous_head = head;
+    last_refresh = now;
+  }
+  return !g_visible_templates.empty();
 }
 
-bool object_type_list_ready() {
-  return g_obj_names_from_hash && object_type_names().size() >= 500;
+bool object_type_exists(const char* type_id) {
+  return type_id && *type_id && object_type_list_ready() && g_visible_templates.count(name_key(type_id));
 }
 
 // 对局时钟（秒），供摄像机定时事件等使用。
@@ -12405,7 +11352,7 @@ bool battle_clock(float* seconds_out) {
 
 // 对局结束代次：离开对局后必须连续 500ms 都不在对局里，才自增一次。
 // 结算/退出对局的头几帧 TheGameLogic、ThePlayerList、音频事件都还在拆，
-// 这几帧里做任何"恢复"动作（改倍率、写 Lua 全局、遍历玩家列表）都可能踩到已经释放的对象。
+// 这几帧里做任何"恢复"动作（改倍率、遍历玩家列表）都可能踩到已经释放的对象。
 uint32_t battle_left_generation() {
   static uint32_t s_epoch = 0;
   static bool s_was_in_battle = false;
@@ -12434,7 +11381,7 @@ uint32_t battle_left_generation() {
 void set_money_player(uint32_t player) { g_money_player = player; }
 
 int player_spawn_rank(uint32_t player) {
-  if (!module_base()) return -2;
+  if (!loaded_module()) return -2;
   return player_spawn_rank_impl(player);
 }
 
@@ -12523,14 +11470,14 @@ bool inspect_first_selected(UnitInspect* out) {
   }
 
   uint32_t owner = 0;
-  if (safe_read_u32(ent + 0x418, &owner) && is_ptr(owner)) {
+  if (safe_read_u32(ent + ent_off(kEntOwner, kEntOwnerEp1), &owner) && is_ptr(owner)) {
     out->owner = owner;
     uint32_t local = local_owner_for_ops();
     out->is_mine = local && owner == local;
   }
 
   uint32_t hp = 0;
-  if (safe_read_u32(ent + 0x33C, &hp) && is_ptr(hp)) {
+  if (safe_read_u32(ent + ent_off(kEntHp, kEntHpEp1), &hp) && is_ptr(hp)) {
     out->has_hp = true;
     out->hp_cur = read_f32(hp + 4);
     out->hp_disp = read_f32(hp + 0xC);
@@ -12544,7 +11491,7 @@ bool inspect_first_selected(UnitInspect* out) {
   }
 
   uint32_t tracker = 0;
-  if (safe_read_u32(ent + 0x3CC, &tracker) && is_ptr(tracker)) {
+  if (safe_read_u32(ent + ent_off(kEntXp, kEntXpEp1), &tracker) && is_ptr(tracker)) {
     out->has_rank = true;
     uint32_t lvl = 0;
     if (safe_read_u32(tracker + 0x24, &lvl)) out->rank_level = lvl;
@@ -12567,29 +11514,23 @@ bool inspect_first_selected(UnitInspect* out) {
 }
 
 bool engine_run(const char* key, std::string* out_msg) {
-  if (!ready() && std::strcmp(key, "speed_max") != 0) {
-    // speed/hp don't need hooks but still need module; allow memory ops without hooks
+  if (std::strcmp(key, "summon_troops") == 0) {
+    std::string msg;
+    const bool ok = summon_troops_impl(&msg);
+    log("summon_troops %s: %s", ok ? "ok" : "failed", msg.c_str());
+    if (out_msg) *out_msg = msg;
+    return ok;
   }
-  if (!module_base()) {
+  if (!loaded_module()) {
     if (out_msg) *out_msg = u8"未找到游戏模块";
     return false;
   }
 
-  {
-    bool handled = false;
+  bool handled = false;
+  const bool time_ok = time_control_engine_cmd(key, &handled, out_msg);
+  if (handled) return time_ok;
+  if (!uprising_active()) {
     const bool ok = camera_engine_cmd(key, &handled, out_msg);
-    if (handled) return ok;
-  }
-
-  {
-    bool handled = false;
-    const bool ok = time_control_engine_cmd(key, &handled, out_msg);
-    if (handled) return ok;
-  }
-
-  {
-    bool handled = false;
-    const bool ok = lua_bridge_engine_cmd(key, &handled, out_msg);
     if (handled) return ok;
   }
 
@@ -12632,13 +11573,7 @@ bool engine_run(const char* key, std::string* out_msg) {
     return ok1 || ok2;
   }
   if (std::strcmp(key, "spawn_mcv") == 0) return spawn_one_mcv(out_msg);
-  if (std::strcmp(key, "summon_troops") == 0) {
-    std::string msg;
-    const bool ok = summon_troops_impl(&msg);
-    log("summon_troops %s: %s", ok ? "ok" : "failed", msg.c_str());
-    if (out_msg) *out_msg = msg;
-    return ok;
-  }
+
   if (out_msg) *out_msg = u8"未知 engine 功能";
   return false;
 }
@@ -12770,7 +11705,7 @@ int unit_collect_scope(uint32_t* out, int max_out) {
   if (g_live_cs_ready) {
     EnterCriticalSection(&g_live_cs);
     all.reserve(g_live.size());
-    for (const auto& kv : g_live) all.push_back(kv.first);
+    all.assign(g_live.begin(), g_live.end());
     LeaveCriticalSection(&g_live_cs);
   }
 
